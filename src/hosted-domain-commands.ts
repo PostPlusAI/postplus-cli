@@ -1,7 +1,6 @@
 import { toFailureFact, PostPlusFailure } from './failure-contract.js';
-import { runResearchReport } from './research-report.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { resolveFreshRemoteAuth } from './auth-session.js';
@@ -14,7 +13,6 @@ import {
   type HostedRequestContext,
   assertSuccessfulMediaTerminal,
   dispatchHostedCommand,
-  isHostedRunSettled,
   isTerminalRunStatus,
   pollHostedRunUntilSettled,
   postHostedJson,
@@ -43,69 +41,55 @@ import {
   resolveManifestMediaInputs,
 } from './hosted-media-input.js';
 import {
-  HostedMediaDownloadError, HostedMediaTransferError,
-  type HostedMediaTransferProgress, type MediaFileFingerprint, type SignedHostedUpload,
-  createMediaFileFingerprint, downloadHostedMediaFile, uploadHostedMediaFile, resumeHostedMediaUpload,
+  HostedMediaDownloadError,
+  type HostedMediaTransferProgress,
+  type MediaFileFingerprint,
+  type SignedHostedUpload,
+  createMediaFileFingerprint,
+  downloadHostedMediaFile,
+  resumeHostedMediaUpload,
+  uploadHostedMediaFile,
 } from './hosted-media-transfer.js';
 import { requireHostedBaseUrl } from './hosted-release.js';
 import { buildHostedRequestSchemaReport } from './hosted-request-schemas.js';
 import {
   acknowledgeMediaRunCheckpoint,
-  buildCheckpointResume,
   bindMediaCheckpointUpgradeRecovery,
+  buildCheckpointResume,
   prepareMediaRunCheckpoint,
   readMediaRunCheckpoint,
 } from './media-run-checkpoint.js';
-import {
-  executeVideoAnalysis,
-  pollVideoAnalysis,
-  prepareVideoEvidence,
-  resumeVideoCheckpoint,
-} from './media-video-command.js';
 import { fetchVideoDownloadResponse, inspectVideoFile } from './media-video-file.js';
-import {
-  assertContactSheetTools,
-  prepareVideoContactSheet,
-  validateVisualFrameRange,
-  type VisualFrameRange,
-} from './media-video-contact-sheet.js';
 import {
   fetchWithNetworkDiagnostics,
   isNetworkFailure,
 } from './network-diagnostics.js';
-import {
-  createProxyDispatcherScope,
-  type ProxyDispatcherScope,
-} from './proxy-configuration.js';
-import {
-  type MetaResearchStreamIdentity,
-  waitForMetaResearchViaSse,
-} from './research-sse-stream.js';
 
 export type { HostedRequestContext } from './hosted-command-runtime.js';
 
-// Manifest-driven verb grammar indexes (SSOT projected from apps/web +
-// public-skill-metadata via the generated manifest). The verb/flag grammar,
-// runner-managed set, and enum sets all come from the manifest so the CLI never
-// hand-maintains a mirror of the Web hosted catalog.
+// Manifest-driven verb grammar index (SSOT projected from apps/web +
+// public-skill-metadata via the generated manifest, bridged for generate-image
+// and generate-video).
 const MEDIA_VERB_ENDPOINTS = buildVerbTargetIndex('media');
-const RESEARCH_VERB_TARGETS = buildVerbTargetIndex('research');
+
+const RETIRED_MEDIA_VERBS: Readonly<Record<string, string>> = {
+  create:
+    'Use `postplus media generate-image <endpoint-key>` or `postplus media generate-video <endpoint-key>` instead.',
+  analyze:
+    'Media analysis was retired in PostPlus CLI v2.0. Use `postplus media generate-image`, `postplus media generate-video`, `postplus media upload`, or `postplus media download`.',
+  transcribe:
+    'Audio and video transcription were retired in PostPlus CLI v2.0. Use `postplus media generate-image` or `postplus media generate-video`.',
+  prepare:
+    'Local media preparation was retired in PostPlus CLI v2.0. Use `postplus media upload` or pass local paths directly to `postplus media generate-image` / `generate-video`.',
+};
 
 type ParsedFlags = {
   values: Map<string, string>;
   booleans: Set<string>;
-  // Explicit `--flag true|false` values. Presence without a value stays in
-  // `booleans` (= true); an explicit value records here so a default-true
-  // boolean field (e.g. seedance --generate-audio) can be switched OFF —
-  // parity the retired request-json surface had via `"generate_audio": false`.
   booleanValues: Map<string, boolean>;
   arrays: Map<string, string[]>;
 };
 
-// Reads the request-json body for a surface: from the injected object (lib path)
-// or by reading `--request <file>` (bin path). This is the SINGLE place the two
-// paths diverge on input source; the resolved body then flows through the SAME
-// validation + envelope build, so the URL/body/headers stay byte-identical.
 async function resolveRequestBody(
   context: HostedRequestContext | undefined,
   flags: ParsedFlags,
@@ -126,85 +110,62 @@ async function resolveRequestBody(
 export async function runHostedDomainCommand(
   domain: HostedDomain,
   args: string[],
-  // Present only on the in-process hosted-lib path; the bin path never passes it.
-  // See HostedRequestContext: it carries the injected auth/releaseId/requestJson
-  // and switches every leaf onto the no-disk, no-file, return-payload behavior.
   context?: HostedRequestContext,
 ): Promise<number | unknown> {
   const [subcommand, ...rest] = args;
 
-  if (domain === 'research') {
-    if (subcommand === 'report') {
-      if (context) throw new Error('Research report is a local CLI command; it does not run in hosted sessions.');
-      return runResearchReport(rest);
-    }
-    if (subcommand === 'schema') {
-      return runHostedSchema(domain, rest, context);
-    }
-    if (subcommand === 'run') {
-      return runResearchRun(rest, context);
-    }
-    if (subcommand === 'collect' || subcommand === 'scrape') {
-      throw new Error(
-        `research ${subcommand} was removed. Migrate to \`postplus research run <route> --<semantic flags> --wait --output <result.json>\`; JSON request files and --max-charge-usd are no longer accepted.`,
-      );
-    }
-    if (subcommand !== undefined && !isHelp(subcommand)) throw new Error(`Unknown command: research ${subcommand}`);
-    printResearchHelp();
-    return 0;
+  if (subcommand && Object.hasOwn(RETIRED_MEDIA_VERBS, subcommand)) {
+    throw new PostPlusFailure(
+      `Command \`postplus media ${subcommand}\` has been retired in PostPlus CLI v2.0.`,
+      {
+        code: 'postplus_cli_command_retired',
+        stage: 'media',
+        service: 'cli',
+        retryable: false,
+        action: RETIRED_MEDIA_VERBS[subcommand]!,
+      },
+    );
   }
 
   if (subcommand === 'schema') {
     return runHostedSchema(domain, rest, context);
   }
 
-  // Poll a pending async media-generation run by handle. This is a hand-coded
-  // branch (not a manifest verb) because a status poll has no endpointKey/field
-  // contract to project — exactly like the hand-coded research resume branch.
-  // It must be checked before the manifest verb dispatch.
-  if (domain === 'media' && subcommand === 'poll') {
+  if (subcommand === 'poll') {
     return runMediaPoll(rest, context);
   }
 
-  if (domain === 'media' && subcommand === 'prepare') {
-    if (context)
-      throw new Error('media prepare requires a local CLI filesystem.');
-    return (await import('./media-prepare.js')).runMediaPrepareCommand(rest, {
-      prepareVideo: prepareVideoEvidence,
-      readProductError: (error) =>
-        error instanceof HostedProductRequestError
-          ? { ...error.productError }
-          : undefined,
-    });
-  }
-
-  // Quote-only dry-run price: `postplus media estimate <endpoint-key> ...`. Takes
-  // the SAME flags/--request as `media create/transcribe <endpoint-key>`, builds
-  // the SAME canonical input, but posts to the estimate boundary which prices
-  // without reserving. Checked before the verb dispatch (estimate is not a
-  // manifest verb — it is a hand-coded pricing branch, like poll).
-  if (domain === 'media' && subcommand === 'estimate') {
+  if (subcommand === 'estimate') {
     return runMediaEstimate(rest, context);
   }
 
-  if (
-    domain === 'media' &&
-    subcommand &&
-    MEDIA_VERB_ENDPOINTS.has(subcommand)
-  ) {
+  if (subcommand === 'upload') {
+    if (rest[0] === 'help' || rest.some(isHelpFlag)) {
+      printMediaUploadDownloadHelp();
+      return 0;
+    }
+    return runMediaUpload(rest, context);
+  }
+
+  if (subcommand === 'download') {
+    if (rest[0] === 'help' || rest.some(isHelpFlag)) {
+      printMediaUploadDownloadHelp();
+      return 0;
+    }
+    return runMediaDownload(rest, context);
+  }
+
+  if (subcommand && MEDIA_VERB_ENDPOINTS.has(subcommand)) {
     return runMediaVerb(subcommand, rest, context);
   }
 
-  if (subcommand !== undefined && !isHelp(subcommand)) throw new Error(`Unknown command: ${domain} ${subcommand}`);
+  if (subcommand !== undefined && !isHelp(subcommand)) {
+    throw new Error(`Unknown command: ${domain} ${subcommand}`);
+  }
   printDomainVerbHelp();
   return 0;
 }
 
-// Manifest-driven verb grammar: `postplus media <verb> <endpointKey> ...`. The
-// endpoint's executionSurface decides the input shape — a flags surface maps
-// scalar intent/default fields to flags, a request-json surface reads the nested
-// envelope from `--request <file>`. Either way runner-managed fields (billing
-// dimensions, ids, tokens) are derived/minted by the runner, never agent-supplied.
 async function runMediaVerb(
   verb: string,
   args: string[],
@@ -216,7 +177,10 @@ async function runMediaVerb(
   }
 
   const [targetKey, ...rest] = args;
-  if (args.some(isHelp) && (!targetKey || isHelp(targetKey) || targetKey.startsWith('-'))) {
+  if (
+    (args[0] === 'help' || args.some(isHelpFlag)) &&
+    (!targetKey || isHelp(targetKey) || targetKey.startsWith('-'))
+  ) {
     printDomainVerbHelp();
     return 0;
   }
@@ -228,26 +192,18 @@ async function runMediaVerb(
 
   const resolved = targets.get(targetKey);
   if (!resolved) {
+    const siblingVerb = verb === 'generate-image' ? 'generate-video' : 'generate-image';
+    const siblingHint = MEDIA_VERB_ENDPOINTS.get(siblingVerb)?.has(targetKey)
+      ? ` Use \`postplus media ${siblingVerb} ${targetKey}\` instead.`
+      : '';
     throw new Error(
-      `Unknown ${verb} target ${targetKey}. Valid: ${[...targets.keys()].join(', ')}.`,
+      `Unknown ${verb} target ${targetKey}.${siblingHint} Valid: ${[...targets.keys()].join(', ')}.`,
     );
   }
 
-  // `postplus media <verb> <endpoint> --help`: render the endpoint's field-level
-  // contract (intent / default / runner-managed) instead of dispatching a request.
-  if (rest.some(isHelp)) {
+  if (rest[0] === 'help' || rest.some(isHelpFlag)) {
     printMediaEndpointHelp('media', verb, targetKey, resolved);
     return 0;
-  }
-
-  if (resolved.capability === 'video-analysis') {
-    return runVideoAnalysisVerb({
-      args: rest,
-      modelKey: targetKey,
-      resolved,
-      verb,
-      context,
-    });
   }
 
   if (resolved.surface === 'request-json') {
@@ -269,8 +225,6 @@ async function runMediaVerb(
   });
 }
 
-// Flags surface (e.g. audio-transcription): scalar intent/default fields map to
-// flags; runner-managed fields have no flag so the agent cannot pass them.
 async function runMediaVerbFlags(args: {
   args: string[];
   endpointKey: string;
@@ -311,11 +265,6 @@ async function runMediaVerbFlags(args: {
     'poll-interval-seconds',
   ]);
 
-  // Reject unknown flags. This is how runner-managed fields (no flag) and typos
-  // are caught locally before any hosted call. When the flag IS declared on
-  // sibling endpoints of the same capability, name them — otherwise the bare
-  // rejection reads as "the CLI has no such capability" (e.g. --reference-image
-  // on a text endpoint, when only edit endpoints accept it).
   for (const key of [
     ...flags.values.keys(),
     ...flags.booleans,
@@ -341,10 +290,6 @@ async function runMediaVerbFlags(args: {
     verb,
   });
 
-  // Schema-driven early validation reads the manifest enum/range + canonicalize hint
-  // for every modelled field (a single source shared with the Web boundary, which
-  // stays authoritative). It runs on the built input so a mixed-case "4K"/"High"
-  // passes while an out-of-enum value fast-fails locally before the hosted call.
   assertModelledFieldValuesInRange(endpointKey, fields, input);
   input = await resolveManifestMediaInputs({
     endpointKey,
@@ -359,8 +304,6 @@ async function runMediaVerbFlags(args: {
             skillName: flags.values.get('skill') ?? resolved.skill,
           }),
   });
-  // media-url fields fast-fail here on a local path / bare string; the Web
-  // boundary enforces the same scheme set at submit time.
   assertMediaUrlFieldSchemes(endpointKey, fields, input);
 
   return submitMediaGenerationRequest({
@@ -379,10 +322,6 @@ async function runMediaVerbFlags(args: {
   });
 }
 
-// Request-json surface (e.g. seedance-submitter): the nested envelope is supplied
-// via `--request <file>`. capability/endpointKey come from the verb + positional,
-// so the body carries only the media-generation input. Runner-managed fields have
-// no flag and must not appear in the body — the CLI fast-fails if they do.
 async function runMediaVerbRequestJson(args: {
   args: string[];
   endpointKey: string;
@@ -423,8 +362,6 @@ async function runMediaVerbRequestJson(args: {
 
   assertNoUnknownModelledFields(endpointKey, endpoint.fields, input);
 
-  // Runner-managed fields are minted/derived by the CLI; reject them in the body so
-  // the agent cannot smuggle in ids, tokens, or billing dimensions.
   for (const field of endpoint.fields) {
     if (field.class === 'runner-managed' && Object.hasOwn(input, field.name)) {
       throw new Error(
@@ -433,11 +370,6 @@ async function runMediaVerbRequestJson(args: {
     }
   }
 
-  // Schema-driven early validation reads the manifest enum/range + canonicalize hint
-  // for every modelled field (a single source shared with the Web boundary, which
-  // stays authoritative). It runs on the agent-authored body so an out-of-enum
-  // resolution ("999p") fast-fails locally before the hosted call while a mixed-case
-  // "720P" passes.
   assertModelledFieldValuesInRange(endpointKey, endpoint.fields, input);
   input = await resolveManifestMediaInputs({
     endpointKey,
@@ -452,8 +384,6 @@ async function runMediaVerbRequestJson(args: {
             skillName: flags.values.get('skill') ?? resolved.skill,
           }),
   });
-  // media-url fields fast-fail here on a local path / bare string; the Web
-  // boundary enforces the same scheme set at submit time.
   assertMediaUrlFieldSchemes(endpointKey, endpoint.fields, input);
 
   return submitMediaGenerationRequest({
@@ -485,200 +415,10 @@ function requireResolvedEndpoint(
   return resolved.endpoint;
 }
 
-// video-analysis verb (normalized flags surface). HTTPS inputs pass through
-// byte-for-byte for one hosted resolve/download; local files use the existing
-// explicit CLI upload transport. Provider payload construction is a Web concern
-// and never appears in CLI or Skill input.
-async function runVideoAnalysisVerb(args: {
-  args: string[];
-  modelKey: string;
-  resolved: ResolvedVerbTarget;
-  verb: string;
-  context: HostedRequestContext | undefined;
-}): Promise<number | unknown> {
-  const { modelKey, resolved, verb, context } = args;
-  const model = resolved.model;
-  if (!model) {
-    throw new Error(
-      `media ${verb} ${modelKey} resolved without a model contract.`,
-    );
-  }
-  // Register the common async `--wait` token as a boolean so an obsolete or
-  // copied example reaches the command-specific allowlist and is reported as
-  // unsupported. Without this, the generic parser mislabels the bare flag as
-  // a value-taking option with a missing value.
-  const flags = parseFlags(args.args, new Set(['json', 'wait', 'cloud']));
-  const allowedKeys = new Set([
-    'hosted-operation-id',
-    'json',
-    'output',
-    'skill',
-    'wait-seconds',
-    'poll-interval-seconds',
-    'video-seconds',
-    'video',
-    'cloud',
-    'start-seconds',
-    'end-seconds',
-    'frame-interval-seconds',
-  ]);
-  for (const key of [...flags.values.keys(), ...flags.booleans]) {
-    if (!allowedKeys.has(key)) {
-      throw new Error(`Unknown option for media ${verb}: --${key}.`);
-    }
-  }
-
-  const outputPath = flags.values.get('output') ?? null;
-  const originalSource = requireFlag(flags, 'video');
-  const range: VisualFrameRange = {};
-  for (const [flag, property] of [
-    ['start-seconds', 'startSeconds'],
-    ['end-seconds', 'endSeconds'],
-    ['frame-interval-seconds', 'frameIntervalSeconds'],
-  ] as const) {
-    if (flags.values.has(flag)) range[property] = Number(flags.values.get(flag));
-  }
-  validateVisualFrameRange(range);
-  if (context || flags.booleans.has('cloud')) {
-    if (Object.keys(range).length)
-      throw new Error('--cloud requires the original full video; local frame-range options cannot be combined with cloud analysis.');
-  } else {
-    for (const flag of ['hosted-operation-id', 'video-seconds', 'wait-seconds', 'poll-interval-seconds']) {
-      if (flags.values.has(flag))
-        throw new Error(`--${flag} requires --cloud. Resume an existing cloud task with its returned poll command.`);
-    }
-    // No auth or hosted request is needed for a readable local video. Check
-    // local tools before a remote source can incur a collection charge.
-    await assertContactSheetTools();
-    const local = /^(?:https:\/\/|postplus-media:\/\/)/iu.test(originalSource)
-      ? await prepareVideoEvidence(originalSource, undefined, range)
-      : { filePath: originalSource };
-    const evidence = await prepareVideoContactSheet({
-      filePath: local.filePath,
-      ...('metadata' in local ? { metadata: local.metadata } : {}),
-      range,
-      toolsChecked: true,
-      ...(outputPath ? { parentDirectory: path.join(path.dirname(path.resolve(outputPath)), '.postplus', 'media-analysis') } : {}),
-    });
-    const result = {
-      ...evidence,
-      ...('sourceBilling' in local ? { sourceBilling: local.sourceBilling, sourceResumeCommand: local.resumeCommand } : {}),
-    };
-    await writeResult(result, outputPath, flags.booleans.has('json'));
-    process.stderr.write(`Local visual evidence prepared: ${evidence.manifestPath}\nInspect the returned images before deciding whether important unsubtitled speech requires cloud analysis.\n`);
-    return 0;
-  }
-  let normalizedInput: Record<string, unknown> = {
-    video: originalSource,
-  };
-  if (context)
-    normalizedInput = await resolveManifestMediaInputs({
-      endpointKey: modelKey,
-      fields: model.fields,
-      request: normalizedInput,
-      stage: context
-        ? null
-        : ({ file, operationId }) =>
-            stageHostedMediaFile({
-              file,
-              operationId,
-              skillName: flags.values.get('skill') ?? resolved.skill,
-            }),
-    });
-  if (context)
-    assertMediaUrlFieldSchemes(modelKey, model.fields, normalizedInput);
-
-  // Optional runner-supplied hint: the source video duration. When provided it is
-  // forwarded as estimatedUsage.videoSeconds for quote and validation metadata.
-  // It never selects another execution route. Local video transfer supplies
-  // probed duration; library callers can provide the duration they already know.
-  const videoSecondsFlag = flags.values.get('video-seconds') ?? null;
-  let estimatedUsage: { videoSeconds: number } | undefined;
-  if (videoSecondsFlag !== null) {
-    const parsed = Number(videoSecondsFlag);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      throw new Error(
-        `media ${verb} --video-seconds must be a positive number of seconds.`,
-      );
-    }
-    estimatedUsage = { videoSeconds: parsed };
-  }
-
-  const body = {
-    capability: 'video-analysis',
-    operation: 'analyze',
-    modelKey,
-    input: normalizedInput,
-    ...(estimatedUsage ? { estimatedUsage } : {}),
-    operationId:
-      flags.values.get('hosted-operation-id') ??
-      `postplus-cli:media:video-analysis:analyze:${randomUUID()}`,
-  };
-
-  return executeVideoAnalysis({
-    recoveryArgs: [
-      'media', verb, modelKey, ...args.args,
-      ...(flags.values.has('hosted-operation-id') ? [] : ['--hosted-operation-id', body.operationId]),
-    ],
-    body,
-    originalSource,
-    skillName: flags.values.get('skill') ?? resolved.skill,
-    outputPath,
-    json: flags.booleans.has('json'),
-    errorInputLabel: `media-${verb}-${modelKey}`,
-    wait: resolveHostedSubmitWaitFlags(flags),
-    context,
-  });
-}
-
-// `media-file upload`: an advanced durable pre-staging verb. Normal media
-// commands accept local paths directly; this command exists only when a caller
-// intentionally wants a reusable PostPlus media identity. It never chooses or
-// calls a provider transport.
 function inferUploadMimeType(filePath: string): string {
   return inferMediaMimeType(filePath) ?? 'application/octet-stream';
 }
 
-export async function runMediaFileCommand(
-  args: string[],
-  context?: HostedRequestContext,
-): Promise<number | unknown> {
-  const [subcommand, ...rest] = args;
-  // `postplus media-file <upload|download> --help|-h|help`: the subcommand
-  // parsers register only their own boolean flags (upload: `json`; download:
-  // `debug`, `json`), so a `--help` sitting in `rest` is treated as an unknown
-  // value-taking flag by parseFlags and throws `Missing value for --help.`.
-  // Intercept subcommand-level help here — before dispatch — and render the
-  // shared media-file help, matching how every other hosted command handles
-  // `rest.some(isHelp)`. Not gated on rest.length so `upload --input-file x
-  // --help` still shows help rather than erroring.
-  if (
-    (subcommand === 'upload' || subcommand === 'download') &&
-    rest.some(isHelp)
-  ) {
-    printMediaFileHelp();
-    return 0;
-  }
-  if (subcommand === 'upload') {
-    return runMediaFileUpload(rest, context);
-  }
-  if (subcommand === 'download') {
-    return runMediaFileDownload(rest, context);
-  }
-  if (subcommand !== undefined && !isHelp(subcommand)) throw new Error(`Unknown command: media-file ${subcommand}`);
-  printMediaFileHelp();
-  return 0;
-}
-
-/**
- * In-process capability envelope POST (hosted-lib path). A trusted host runtime
- * (eve-agent) posts a raw `/hosted/capability` body through the SAME transport
- * core the bin verbs use (`postHostedJson`: canonical headers, structured
- * HostedProductRequestError thrown verbatim). This
- * entry is for a host that already holds session auth and builds the envelope.
- * Requires the injected context auth; there is intentionally no disk-config
- * fallback on this entry.
- */
 export async function postHostedCapabilityEnvelope(input: {
   body: Record<string, unknown>;
   context: HostedRequestContext;
@@ -691,7 +431,7 @@ export async function postHostedCapabilityEnvelope(input: {
   });
 }
 
-async function runMediaFileUpload(
+async function runMediaUpload(
   args: string[],
   context: HostedRequestContext | undefined,
 ): Promise<number | unknown> {
@@ -706,7 +446,7 @@ async function runMediaFileUpload(
   ]);
   for (const key of [...flags.values.keys(), ...flags.booleans]) {
     if (!allowedKeys.has(key)) {
-      throw new Error(`Unknown option for media-file upload: --${key}.`);
+      throw new Error(`Unknown option for media upload: --${key}.`);
     }
   }
 
@@ -714,7 +454,7 @@ async function runMediaFileUpload(
   const absolutePath = path.resolve(inputFile);
   const fileStat = await stat(absolutePath);
   if (!fileStat.isFile()) {
-    throw new Error(`media-file upload source is not a file: ${absolutePath}`);
+    throw new Error(`media upload source is not a file: ${absolutePath}`);
   }
   const mimeType =
     flags.values.get('mime') ?? inferUploadMimeType(absolutePath);
@@ -736,16 +476,29 @@ async function runMediaFileUpload(
       `postplus-cli:media-file:create-upload-url:${randomUUID()}`,
   };
 
-  const complete=async(payload:unknown,reference:string)=>{
-    await registerUploadedLibraryFile({reference,name:body.file.name,mimeType:body.file.mimeType,sha256:fingerprint.contentSha256,skillName:flags.values.get('skill')??null,context});
-    return buildDurableUploadResult(payload,reference);
+  const complete = async (payload: unknown, reference: string) => {
+    await registerUploadedLibraryFile({
+      reference,
+      name: body.file.name,
+      mimeType: body.file.mimeType,
+      sha256: fingerprint.contentSha256,
+      skillName: flags.values.get('skill') ?? null,
+      context,
+    });
+    return buildDurableUploadResult(payload, reference);
   };
   return dispatchHostedCommand(
     {
       request: async () => {
         const owner = await resolveTransferOwner(context);
         if (!context) {
-          const recovered = await resumeHostedMediaUpload({ owner, absolutePath, fingerprint, operationId: body.operationId, options: { onProgress: createTransferProgressReporter() } });
+          const recovered = await resumeHostedMediaUpload({
+            owner,
+            absolutePath,
+            fingerprint,
+            operationId: body.operationId,
+            options: { onProgress: createTransferProgressReporter() },
+          });
           if (recovered) {
             if (recovered.reusedCompleted) {
               await verifyCompletedMediaReference({
@@ -756,7 +509,11 @@ async function runMediaFileUpload(
                 context,
               });
             }
-            process.stderr.write(recovered.reusedCompleted ? 'The original upload is already complete; no bytes transferred.\n' : 'The original upload session was recovered without requesting a new signature.\n');
+            process.stderr.write(
+              recovered.reusedCompleted
+                ? 'The original upload is already complete; no bytes transferred.\n'
+                : 'The original upload session was recovered without requesting a new signature.\n',
+            );
             return complete({ output: {} }, recovered.mediaReference);
           }
         }
@@ -768,7 +525,10 @@ async function runMediaFileUpload(
           context,
         });
         const output = readHostedUploadOutput(payload);
-        const completedReference = readCompletedUploadReference(output, fingerprint.sizeBytes);
+        const completedReference = readCompletedUploadReference(
+          output,
+          fingerprint.sizeBytes,
+        );
         if (completedReference) return complete(payload, completedReference);
         const signedUpload = readSignedUpload(output);
         const mediaReference = readMediaReferenceValue(output);
@@ -779,16 +539,31 @@ async function runMediaFileUpload(
           absolutePath,
           fingerprint,
           operationId: body.operationId,
-          options: { persistCheckpoint: !context, onProgress: context ? undefined : createTransferProgressReporter() },
+          options: {
+            persistCheckpoint: !context,
+            onProgress: context ? undefined : createTransferProgressReporter(),
+          },
           signedUpload,
         }).catch((error: unknown) => {
           if (!context) {
-            const resumeArgs = ['media-file', 'upload', '--input-file', absolutePath,
-              '--mime', mimeType, '--hosted-operation-id', body.operationId,
+            const resumeArgs = [
+              'media',
+              'upload',
+              '--input-file',
+              absolutePath,
+              '--mime',
+              mimeType,
+              '--hosted-operation-id',
+              body.operationId,
               ...(outputPath ? ['--output', outputPath] : []),
-              ...(flags.values.get('skill') ? ['--skill', flags.values.get('skill')!] : []),
-              ...(flags.booleans.has('json') ? ['--json'] : [])];
-            process.stderr.write(`Resume the original upload: postplus ${resumeArgs.map(shellQuoteArg).join(' ')}\n`);
+              ...(flags.values.get('skill')
+                ? ['--skill', flags.values.get('skill')!]
+                : []),
+              ...(flags.booleans.has('json') ? ['--json'] : []),
+            ];
+            process.stderr.write(
+              `Resume the original upload: postplus ${resumeArgs.map(shellQuoteArg).join(' ')}\n`,
+            );
           }
           throw error;
         });
@@ -801,7 +576,11 @@ async function runMediaFileUpload(
             skillName: flags.values.get('skill') ?? null,
             context,
           });
-          if (!context) process.stderr.write('The original upload is already complete; no bytes transferred.\n');
+          if (!context) {
+            process.stderr.write(
+              'The original upload is already complete; no bytes transferred.\n',
+            );
+          }
         }
         return complete(payload, transfer.mediaReference);
       },
@@ -813,17 +592,7 @@ async function runMediaFileUpload(
   );
 }
 
-/**
- * `media-file download`: fetch produced/uploaded media bytes to a local file.
- * `--reference <postplus-media://...>` exchanges the persistent reference for a
- * fresh signed read URL via the uncharged hosted `create-read-url` operation
- * (works long after the original signed URL expired); `--url <https://...>`
- * fetches a still-fresh provider or signed URL directly. Exactly one source is
- * required. Note: for most provider families the historical `runs show`
- * providerUrls are provider-side temporary URLs — download while fresh, or
- * upload-derived media via `--reference`.
- */
-async function runMediaFileDownload(
+async function runMediaDownload(
   args: string[],
   context: HostedRequestContext | undefined,
 ): Promise<number | unknown> {
@@ -841,7 +610,7 @@ async function runMediaFileDownload(
   ]);
   for (const key of [...flags.values.keys(), ...flags.booleans]) {
     if (!allowedKeys.has(key)) {
-      throw new Error(`Unknown option for media-file download: --${key}.`);
+      throw new Error(`Unknown option for media download: --${key}.`);
     }
   }
 
@@ -849,20 +618,19 @@ async function runMediaFileDownload(
   const directUrl = flags.values.get('url') ?? null;
   if ((reference === null) === (directUrl === null)) {
     throw new Error(
-      'media-file download requires exactly one of --reference <postplus-media://...> or --url <https://...>.',
+      'media download requires exactly one of --reference <postplus-media://...> or --url <https://...>.',
     );
   }
   if (
     reference !== null &&
-    !reference.startsWith(HOSTED_MEDIA_REFERENCE_URI_PREFIX) &&
-    !/^postplus-research-media:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference)
+    !reference.startsWith(HOSTED_MEDIA_REFERENCE_URI_PREFIX)
   ) {
     throw new Error(
-      'media-file download --reference requires a saved file or research media reference.',
+      'media download --reference requires a saved PostPlus media reference (postplus-media://...).',
     );
   }
   if (directUrl !== null && !/^https:\/\//iu.test(directUrl)) {
-    throw new Error('media-file download --url must be a remote HTTPS URL.');
+    throw new Error('media download --url must be a remote HTTPS URL.');
   }
   const outputFile = requireFlag(flags, 'output-file');
   const absoluteOutput = path.resolve(outputFile);
@@ -935,15 +703,24 @@ async function runMediaFileDownload(
           operationId: downloadOperationId,
           sourceIdentity: reference ?? directUrl!,
           validate: /\.(?:mp4|mov|m4v|webm)$/iu.test(absoluteOutput)
-            ? async (filePath) => { await inspectVideoFile(filePath); } : undefined,
-          options: { persistCheckpoint: !context, onProgress: context ? undefined : createTransferProgressReporter() },
+            ? async (filePath) => {
+                await inspectVideoFile(filePath);
+              }
+            : undefined,
+          options: {
+            persistCheckpoint: !context,
+            onProgress: context ? undefined : createTransferProgressReporter(),
+          },
           request: async (url, init) => {
             const request = (target: string, signal: AbortSignal) =>
               fetchWithNetworkDiagnostics(target, { ...init, signal }, {
-                debug, label: 'media-download', redirectPolicy: 'follow-https',
+                debug,
+                label: 'media-download',
+                redirectPolicy: 'follow-https',
               });
             return /\.(?:mp4|mov|m4v|webm)$/iu.test(absoluteOutput)
-              ? (await fetchVideoDownloadResponse(url, init.signal!, request)).response
+              ? (await fetchVideoDownloadResponse(url, init.signal!, request))
+                  .response
               : request(url, init.signal!);
           },
           restart,
@@ -1055,22 +832,65 @@ function readMediaReferenceValue(output: Record<string, unknown>): string {
   return mediaReference;
 }
 
-// Internal transport for a Manifest-declared local media input. It intentionally
-// stops at the durable PostPlus reference: endpoint-owned provider
-// materialization happens later at the Web boundary, after every local file has
-// staged successfully and before the single provider submit.
-async function stageHostedMediaFile(input:{file:LocalMediaFile;operationId:string;skillName:string}):Promise<string>{
-  const reference=await transferHostedMediaFile(input);
-  await registerUploadedLibraryFile({reference,name:input.file.name,mimeType:input.file.mimeType,sha256:toMediaFileFingerprint(input.file).contentSha256,skillName:input.skillName});
+async function stageHostedMediaFile(input: {
+  file: LocalMediaFile;
+  operationId: string;
+  skillName: string;
+}): Promise<string> {
+  const reference = await transferHostedMediaFile(input);
+  await registerUploadedLibraryFile({
+    reference,
+    name: input.file.name,
+    mimeType: input.file.mimeType,
+    sha256: toMediaFileFingerprint(input.file).contentSha256,
+    skillName: input.skillName,
+  });
   return reference;
 }
 
-async function registerUploadedLibraryFile(input:{reference:string;name:string;mimeType:string;sha256:string;skillName:string|null;context?:HostedRequestContext}){
-  const parsed=new URL(input.reference);
-  if(parsed.protocol!=='postplus-media:'||parsed.hostname!=='uploads')throw new Error('Expected an original PostPlus upload reference.');
-  const storage_path=parsed.pathname.slice(1).split('/').map(part=>decodeURIComponent(part)).join('/');
-  try{await postHostedJson({pathName:'/api/postplus-cli/library',skillName:input.skillName,context:input.context,body:{action:'register_upload',storage_path,name:input.name,mime_type:input.mimeType,sha256:input.sha256}});}
-  catch(error){if(!input.context&&(!(error instanceof HostedProductRequestError)||!error.httpStatus||error.httpStatus>=500))process.stderr.write(`The original file was transferred; library confirmation is incomplete. Retry only registration: postplus library complete-upload --reference ${shellQuoteArg(input.reference)} --name ${shellQuoteArg(input.name)} --mime ${shellQuoteArg(input.mimeType)} --sha256 ${input.sha256}\n`);throw error;}
+async function registerUploadedLibraryFile(input: {
+  reference: string;
+  name: string;
+  mimeType: string;
+  sha256: string;
+  skillName: string | null;
+  context?: HostedRequestContext;
+}) {
+  const parsed = new URL(input.reference);
+  if (parsed.protocol !== 'postplus-media:' || parsed.hostname !== 'uploads') {
+    throw new Error('Expected an original PostPlus upload reference.');
+  }
+  const storage_path = parsed.pathname
+    .slice(1)
+    .split('/')
+    .map((part) => decodeURIComponent(part))
+    .join('/');
+  try {
+    await postHostedJson({
+      pathName: '/api/postplus-cli/library',
+      skillName: input.skillName,
+      context: input.context,
+      body: {
+        action: 'register_upload',
+        storage_path,
+        name: input.name,
+        mime_type: input.mimeType,
+        sha256: input.sha256,
+      },
+    });
+  } catch (error) {
+    if (
+      !input.context &&
+      (!(error instanceof HostedProductRequestError) ||
+        !error.httpStatus ||
+        error.httpStatus >= 500)
+    ) {
+      process.stderr.write(
+        `The original file was transferred (${input.reference}); library confirmation is incomplete. Retry \`postplus media upload\` with the same file without re-uploading bytes.\n`,
+      );
+    }
+    throw error;
+  }
 }
 
 async function transferHostedMediaFile(input: {
@@ -1079,7 +899,13 @@ async function transferHostedMediaFile(input: {
   skillName: string;
 }): Promise<string> {
   const owner = await resolveTransferOwner(undefined);
-  const recovered = await resumeHostedMediaUpload({ owner, absolutePath: input.file.absolutePath, fingerprint: toMediaFileFingerprint(input.file), operationId: input.operationId, options: { onProgress: createTransferProgressReporter() } });
+  const recovered = await resumeHostedMediaUpload({
+    owner,
+    absolutePath: input.file.absolutePath,
+    fingerprint: toMediaFileFingerprint(input.file),
+    operationId: input.operationId,
+    options: { onProgress: createTransferProgressReporter() },
+  });
   if (recovered) {
     if (recovered.reusedCompleted) {
       await verifyCompletedMediaReference({
@@ -1089,7 +915,11 @@ async function transferHostedMediaFile(input: {
         skillName: input.skillName,
       });
     }
-    process.stderr.write(recovered.reusedCompleted ? 'The original upload is already complete; no bytes transferred.\n' : 'The original upload session was recovered without requesting a new signature.\n');
+    process.stderr.write(
+      recovered.reusedCompleted
+        ? 'The original upload is already complete; no bytes transferred.\n'
+        : 'The original upload session was recovered without requesting a new signature.\n',
+    );
     return recovered.mediaReference;
   }
   const signedAt = Date.now();
@@ -1109,7 +939,10 @@ async function transferHostedMediaFile(input: {
     skillName: input.skillName,
   });
   const output = readHostedUploadOutput(payload);
-  const completedReference = readCompletedUploadReference(output, input.file.sizeBytes);
+  const completedReference = readCompletedUploadReference(
+    output,
+    input.file.sizeBytes,
+  );
   if (completedReference) return completedReference;
   const transfer = await uploadHostedMediaFile({
     mediaReference: readMediaReferenceValue(output),
@@ -1129,13 +962,22 @@ async function transferHostedMediaFile(input: {
       skillName: input.skillName,
     });
   }
-  if (transfer.reusedCompleted) process.stderr.write('The original upload is already complete; no bytes transferred.\n');
+  if (transfer.reusedCompleted) {
+    process.stderr.write(
+      'The original upload is already complete; no bytes transferred.\n',
+    );
+  }
   return transfer.mediaReference;
 }
 
-function readCompletedUploadReference(output: Record<string, unknown>, sizeBytes: number): string | null {
+function readCompletedUploadReference(
+  output: Record<string, unknown>,
+  sizeBytes: number,
+): string | null {
   if (output.status !== 'complete') return null;
-  if (output.signedUpload !== undefined || output.sizeBytes !== sizeBytes) throw new Error('Verified upload response does not match the original file.');
+  if (output.signedUpload !== undefined || output.sizeBytes !== sizeBytes) {
+    throw new Error('Verified upload response does not match the original file.');
+  }
   return readMediaReferenceValue(output);
 }
 
@@ -1214,7 +1056,10 @@ async function verifyCompletedMediaReference(input: {
     );
   }
   const contentLength = response.headers.get('content-length');
-  if (contentLength !== null && Number(contentLength) !== input.fingerprint.sizeBytes) {
+  if (
+    contentLength !== null &&
+    Number(contentLength) !== input.fingerprint.sizeBytes
+  ) {
     void response.body?.cancel().catch(() => {});
     throw new Error(
       `Completed media reference validation failed: remote size ${contentLength} does not match local size ${input.fingerprint.sizeBytes}. Retry after confirming the original upload.`,
@@ -1240,24 +1085,20 @@ function buildDurableUploadResult(
   };
 }
 
-function printMediaFileHelp(): void {
-  process.stdout.write(`PostPlus CLI - media-file commands
+function printMediaUploadDownloadHelp(): void {
+  process.stdout.write(`PostPlus CLI - media upload / download
 
-Most media commands accept local paths directly through role flags such as
---reference-image, --reference-video, --audio, or --video. Use media-file only
-when you intentionally want to pre-stage one file for reuse or download a
-completed artifact.
+Most media generation commands accept local paths directly through role flags such as
+--reference-image or --reference-video. Use \`media upload\` when you intentionally
+want to pre-stage a file for reuse, or \`media download\` to fetch a completed output.
 
 Usage:
-  postplus media-file upload --input-file <path> [--mime <type>] [--skill <skill-id>] [--json] [--output <result.json>]
-  postplus media-file download (--reference <postplus-media://...> | --url <https://...>) --output-file <path> [--restart] [--skill <skill-id>] [--debug] [--json] [--output <result.json>]
-
-Upload returns a reusable PostPlus media reference. Normal generation commands
-prepare local role files automatically.
+  postplus media upload --input-file <path> [--mime <type>] [--skill <skill-id>] [--json] [--output <result.json>]
+  postplus media download (--reference <postplus-media://...> | --url <https://...>) --output-file <path> [--restart] [--skill <skill-id>] [--debug] [--json] [--output <result.json>]
 
 Examples:
-  postplus media-file upload --input-file ./reference.png --json
-  postplus media-file download --reference <postplus-media://...> --output-file ./result.mp4
+  postplus media upload --input-file ./reference.png --json
+  postplus media download --reference <postplus-media://...> --output-file ./result.mp4
 
 Next:
   Reuse the returned media reference as an input, or inspect the downloaded artifact.
@@ -1265,12 +1106,6 @@ Next:
 `);
 }
 
-// Shared submit path for both surfaces: wrap the media input, derive billing
-// dimensions from endpointKey + input, and POST to the Web boundary.
-// A legal high-cardinality request may spend up to the Web route's 800s ceiling
-// registering media, waiting for Active, and accepting the one generation submit.
-// Keep the client slightly wider so it never abandons a request the server can still
-// submit and bill.
 const HOSTED_MEDIA_CREATE_REQUEST_TIMEOUT_MS = 14 * 60_000;
 
 async function submitMediaGenerationRequest(params: {
@@ -1285,9 +1120,6 @@ async function submitMediaGenerationRequest(params: {
   context: HostedRequestContext | undefined;
   wait: { pollIntervalMs: number; waitBudgetMs: number } | null;
 }): Promise<number | unknown> {
-  // Billing dimensions are derived solely at the Web boundary from
-  // (endpointKey, input); the CLI sends only the payload. The Web request schema
-  // rejects any caller-supplied `requestDimensions` (single source of truth).
   const body = {
     capability: params.capability,
     endpointKey: params.endpointKey,
@@ -1300,7 +1132,11 @@ async function submitMediaGenerationRequest(params: {
     params.operationId,
     params.outputPath,
     params.context,
-    { endpointKey: params.endpointKey, input: params.input, skillName: params.skillName },
+    {
+      endpointKey: params.endpointKey,
+      input: params.input,
+      skillName: params.skillName,
+    },
   );
   let accepted = false;
 
@@ -1321,8 +1157,12 @@ async function submitMediaGenerationRequest(params: {
         const run = readMediaPollRun(submitted);
         accepted = run.id !== null;
         await acknowledgeMediaRunCheckpoint(checkpoint, run.id);
-        if (!params.wait || !run.status || isTerminalRunStatus(run.status) ||
-            readMediaRunResult(submitted).error?.submissionOutcome === 'unknown') {
+        if (
+          !params.wait ||
+          !run.status ||
+          isTerminalRunStatus(run.status) ||
+          readMediaRunResult(submitted).error?.submissionOutcome === 'unknown'
+        ) {
           return assertSuccessfulMediaTerminal(submitted);
         }
         if (!run.id) {
@@ -1348,7 +1188,8 @@ async function submitMediaGenerationRequest(params: {
                 context: params.context,
               }),
             readStatus: (payload) => readMediaPollRun(payload).status,
-            stopWaiting: payload => readMediaRunResult(payload).error?.submissionOutcome === 'unknown',
+            stopWaiting: (payload) =>
+              readMediaRunResult(payload).error?.submissionOutcome === 'unknown',
             waitBudgetMs: params.wait.waitBudgetMs,
           }),
         );
@@ -1367,33 +1208,14 @@ async function submitMediaGenerationRequest(params: {
     params.context,
   ).catch((error: unknown) =>
     bindMediaCheckpointUpgradeRecovery(
-      error, accepted ? checkpoint : null, params.outputPath, params.json,
+      error,
+      accepted ? checkpoint : null,
+      params.outputPath,
+      params.json,
     ),
   );
 }
 
-// Poll a pending media-generation run: `postplus media poll --handle <run-id>`.
-// A media `create`/`transcribe`/`analyze` submit returns an async run handle
-// (`output.data.id`, also surfaced as `output.data.urls.get`) while the provider
-// job is still processing. This resumes that run by handle against the
-// media-generation `operation: 'status'` boundary. It is read-only and
-// billing-idempotent: the Web boundary finds the run by handle and settlement
-// reuses the submit's operationId, so polling never re-reserves or re-charges.
-// The body carries only the status quadruple; submit-only fields (input,
-// requestDimensions) are never sent. Mirrors the
-// internal handle-based half of the research resume branch.
-//
-// Bounded wait: video/audio renders take minutes, and an agent caller has no
-// sleep primitive of its own — a single-shot poll forced it to hammer this verb
-// in a tight model loop (production thread 1d744908, 2026-07-16: ~35 polls at
-// ~6s apart for one 3.5-minute render, each with a narrated "still processing"
-// line). So one invocation now waits INSIDE the command: it re-checks the
-// status boundary every --poll-interval-seconds (default 8) until the run is
-// terminal or the --wait-seconds budget (default 45, max 600) is spent, then
-// returns the latest payload either way. Each check is the same short read-only
-// HTTP request — nothing holds a connection open, and a payload without a
-// readable run status returns immediately rather than looping blind.
-// `--wait-seconds 0` restores the legacy single status check.
 const HOSTED_RUN_DEFAULT_WAIT_SECONDS = 45;
 const HOSTED_SUBMIT_DEFAULT_WAIT_SECONDS = 600;
 const HOSTED_RUN_MAX_WAIT_SECONDS = 600;
@@ -1404,7 +1226,7 @@ async function runMediaPoll(
   args: string[],
   context: HostedRequestContext | undefined,
 ): Promise<number | unknown> {
-  if (args.some(isHelp)) {
+  if (args[0] === 'help' || args.some(isHelpFlag)) {
     printDomainVerbHelp();
     return 0;
   }
@@ -1427,8 +1249,8 @@ async function runMediaPoll(
     checkpoint?.capability ??
     flags.values.get('capability') ??
     'media-generation';
-  if (capability !== 'media-generation' && capability !== 'video-analysis') {
-    throw new Error('--capability must be media-generation or video-analysis.');
+  if (capability !== 'media-generation') {
+    throw new Error('--capability must be media-generation.');
   }
   const outputPath = flags.values.get('output') ?? null;
   if (
@@ -1440,94 +1262,86 @@ async function runMediaPoll(
       'The result output must not replace the media recovery checkpoint.',
     );
   }
-  if (checkpoint?.videoRequest && !checkpoint.analysisSubmissionAttempted) {
-    return resumeVideoCheckpoint({
-      checkpoint: {
-        record: checkpoint,
-        filePath: resumePath!,
-        resumeCommand: buildCheckpointResume(resumePath!, outputPath),
-      },
-      outputPath,
-      json: flags.booleans.has('json'),
-      analyze: (args) => {
-        const resolved =
-          MEDIA_VERB_ENDPOINTS.get('analyze')?.get('video-analysis');
-        if (!resolved) throw new Error('Video analysis is not registered.');
-        return runVideoAnalysisVerb({
-          context,
-          resolved,
-          modelKey: 'video-analysis',
-          verb: 'analyze',
-          // The checkpoint already identifies authorized cloud work, including
-          // checkpoints written before contact sheets became the CLI default.
-          args: [...args, '--cloud'],
-        });
-      },
-    });
-  }
   const { pollIntervalMs, waitBudgetMs } = resolveHostedRunWaitFlags(flags);
-  if (capability === 'video-analysis') {
-    return pollVideoAnalysis({
-      handle,
-      checkpoint,
-      resumePath,
-      outputPath,
-      context,
-      json: flags.booleans.has('json'),
-      debug: flags.booleans.has('debug'),
-      wait: { pollIntervalMs, waitBudgetMs },
-    });
-  }
   let terminalObserved = false;
 
   let resumedSubmission = false;
   const pollOnce = async (timeoutMs?: number): Promise<unknown> => {
     try {
       const payload = await postHostedJson({
-      timeoutMs,
-      body: {
-        capability,
-        ...(handle
-          ? { handle }
-          : { sourceOperationId: checkpoint!.operationId }),
-        operation: 'status',
-        operationId: `postplus-cli:media:${capability}:status:${randomUUID()}`,
-      },
-      pathName: '/api/postplus-cli/hosted/capability',
-      skillName: null,
-      context,
-      debug: flags.booleans.has('debug'),
+        timeoutMs,
+        body: {
+          capability,
+          ...(handle
+            ? { handle }
+            : { sourceOperationId: checkpoint!.operationId }),
+          operation: 'status',
+          operationId: `postplus-cli:media:${capability}:status:${randomUUID()}`,
+        },
+        pathName: '/api/postplus-cli/hosted/capability',
+        skillName: null,
+        context,
+        debug: flags.booleans.has('debug'),
       });
       const recoveredHandle = readMediaPollRun(payload).id;
-      if (recoveredHandle && checkpoint && resumePath && checkpoint.handle !== recoveredHandle) {
+      if (
+        recoveredHandle &&
+        checkpoint &&
+        resumePath &&
+        checkpoint.handle !== recoveredHandle
+      ) {
         handle = recoveredHandle;
-        await acknowledgeMediaRunCheckpoint({ record: checkpoint, filePath: resumePath,
-          resumeCommand: buildCheckpointResume(resumePath, outputPath) }, recoveredHandle);
+        await acknowledgeMediaRunCheckpoint(
+          {
+            record: checkpoint,
+            filePath: resumePath,
+            resumeCommand: buildCheckpointResume(resumePath, outputPath),
+          },
+          recoveredHandle,
+        );
       }
       return payload;
     } catch (error) {
-      // A missing handle alone never authorizes replay. Only a typed absence
-      // from the original account/environment, with the saved request, can
-      // continue admission through the server's account/operation unique key.
-      if (handle || resumedSubmission || !checkpoint?.generationRequest || !resumePath ||
-          !(error instanceof HostedProductRequestError) || error.httpStatus !== 404 ||
-          error.productError.code !== 'postplus_cli_hosted_async_run_not_found') throw error;
+      if (
+        handle ||
+        resumedSubmission ||
+        !checkpoint?.generationRequest ||
+        !resumePath ||
+        !(error instanceof HostedProductRequestError) ||
+        error.httpStatus !== 404 ||
+        error.productError.code !== 'postplus_cli_hosted_async_run_not_found'
+      ) {
+        throw error;
+      }
       resumedSubmission = true;
       checkpoint.generationSubmissionAttempted = true;
       await writeResult(checkpoint, resumePath, false);
       const saved = checkpoint.generationRequest;
       const payload = await postHostedJson({
-        body: { capability: 'media-generation', operation: 'request',
-          operationId: checkpoint.operationId, endpointKey: saved.endpointKey, input: saved.input },
-        pathName: '/api/postplus-cli/hosted/capability', skillName: saved.skillName, context,
+        body: {
+          capability: 'media-generation',
+          operation: 'request',
+          operationId: checkpoint.operationId,
+          endpointKey: saved.endpointKey,
+          input: saved.input,
+        },
+        pathName: '/api/postplus-cli/hosted/capability',
+        skillName: saved.skillName,
+        context,
         timeoutMs: HOSTED_MEDIA_CREATE_REQUEST_TIMEOUT_MS,
         debug: flags.booleans.has('debug'),
       });
       const recoveredHandle = readMediaPollRun(payload).id;
       if (recoveredHandle) {
         handle = recoveredHandle;
-        await acknowledgeMediaRunCheckpoint({ record: checkpoint, filePath: resumePath,
-          resumeCommand: buildCheckpointResume(resumePath, outputPath) }, recoveredHandle);
+        await acknowledgeMediaRunCheckpoint(
+          {
+            record: checkpoint,
+            filePath: resumePath,
+            resumeCommand: buildCheckpointResume(resumePath, outputPath),
+          },
+          recoveredHandle,
+        );
       }
       return payload;
     }
@@ -1541,22 +1355,33 @@ async function runMediaPoll(
           pollIntervalMs,
           pollOnce,
           readStatus: (payload) => readMediaPollRun(payload).status,
-            stopWaiting: payload => readMediaRunResult(payload).error?.submissionOutcome === 'unknown',
+          stopWaiting: (payload) =>
+            readMediaRunResult(payload).error?.submissionOutcome === 'unknown',
           waitBudgetMs,
         }).catch((error: unknown) => {
-          // A failed read says nothing about the generation outcome. Retain its
-          // original identity and existing recovery policy in both output modes.
-          if (!(error instanceof Error) || !('code' in error) || error.code !== 'postplus_cli_cloud_transport_failed') throw error;
+          if (
+            !(error instanceof Error) ||
+            !('code' in error) ||
+            error.code !== 'postplus_cli_cloud_transport_failed'
+          ) {
+            throw error;
+          }
           const fact = toFailureFact(error);
-          throw new PostPlusFailure(error.message, {
-            ...fact,
-            stage: 'media-poll',
-            ...(handle ? { runId: handle } : {}),
-            ...(checkpoint ? { sourceOperationId: checkpoint.operationId } : {}),
-            action: `Check the same operation; do not resubmit. ${fact.action} Then ${resumePath
-              ? buildCheckpointResume(resumePath, outputPath)
-              : `postplus media poll --capability ${capability} --handle ${shellQuoteArg(handle!)}`}`,
-          }, { cause: error });
+          throw new PostPlusFailure(
+            error.message,
+            {
+              ...fact,
+              stage: 'media-poll',
+              ...(handle ? { runId: handle } : {}),
+              ...(checkpoint ? { sourceOperationId: checkpoint.operationId } : {}),
+              action: `Check the same operation; do not resubmit. ${fact.action} Then ${
+                resumePath
+                  ? buildCheckpointResume(resumePath, outputPath)
+                  : `postplus media poll --handle ${shellQuoteArg(handle!)}`
+              }`,
+            },
+            { cause: error },
+          );
         });
         const status = readMediaPollRun(settled).status;
         terminalObserved = status !== null && isTerminalRunStatus(status);
@@ -1569,290 +1394,13 @@ async function runMediaPoll(
       preservedOutputRecovery: resumePath
         ? () =>
             `${terminalObserved ? 'Task record' : 'Check the same operation; do not resubmit'}: ${buildCheckpointResume(resumePath, outputPath)}`
-        : () => `${terminalObserved ? 'Task record' : 'Check the same operation; do not resubmit'}: postplus media poll --capability ${capability} --handle ${shellQuoteArg(handle!)}`,
+        : () =>
+            `${terminalObserved ? 'Task record' : 'Check the same operation; do not resubmit'}: postplus media poll --handle ${shellQuoteArg(handle!)}`,
     },
     context,
   );
 }
 
-type ResearchVerb = 'run';
-const META_ADS_RESEARCH_ROUTE = 'facebook-ads-library';
-
-function isPreservedResearchRoute(routeKey: string | null | undefined): boolean {
-  return (
-    routeKey === META_ADS_RESEARCH_ROUTE ||
-    (typeof routeKey === 'string' &&
-      (routeKey.startsWith('instagram-') ||
-        (routeKey.startsWith('tiktok-') && routeKey !== 'tiktok-ads-top')))
-  );
-}
-
-type ResearchRunProjection = {
-  routeKey: string | null;
-  runHandle: string | null;
-  operationId: string | null;
-  status: string | null;
-  resultsReady: boolean | null;
-};
-
-function readResearchRunRecord(value: unknown): ResearchRunProjection {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return { routeKey: null, runHandle: null, operationId: null, status: null, resultsReady: null };
-  }
-  const record = value as Record<string, unknown>;
-  return {
-    routeKey:
-      typeof record.routeKey === 'string' && record.routeKey.trim()
-        ? record.routeKey
-        : null,
-    // Validate non-blank but return the original bytes. A signed opaque handle
-    // must never be normalized, trimmed, or reconstructed by this boundary.
-    runHandle:
-      typeof record.runHandle === 'string' && record.runHandle.trim()
-        ? record.runHandle
-        : null,
-    operationId:
-      typeof record.operationId === 'string' && record.operationId.trim()
-        ? record.operationId
-        : null,
-    resultsReady: typeof record.results_ready === 'boolean' ? record.results_ready : null,
-    status:
-      typeof record.status === 'string' && record.status.trim()
-        ? record.status
-        : null,
-  };
-}
-
-// The hosted-collection route projects runHandle/status at the top level,
-// while the generic hosted-capability route projects public-content collection
-// state under `output`. Research owns that transport difference here so every
-// resume caller consumes one stable projection.
-function readResearchRun(payload: unknown): ResearchRunProjection {
-  const topLevel = readResearchRunRecord(payload);
-  if (topLevel.runHandle || topLevel.status) {
-    return topLevel;
-  }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return topLevel;
-  }
-  const output = readResearchRunRecord((payload as Record<string, unknown>).output);
-  return { ...output, operationId: output.operationId ?? topLevel.operationId };
-}
-
-function readResearchRunStatus(payload: unknown): string | null {
-  return readResearchRun(payload).status;
-}
-
-function hasMetaAdsResults(payload: unknown): boolean {
-  return (
-    !!payload &&
-    typeof payload === 'object' &&
-    !Array.isArray(payload) &&
-    (payload as Record<string, unknown>).results_ready === true
-  );
-}
-
-function assertResearchResumePayload(
-  payload: unknown,
-  verb: ResearchVerb,
-  expectedRouteKey: string | null,
-  expectedOperationId?: string | null,
-): ResearchRunProjection {
-  const run = readResearchRun(payload);
-  const { routeKey, runHandle, operationId, status } = run;
-  const meta = isPreservedResearchRoute(expectedRouteKey);
-  if (
-    meta &&
-    ((routeKey && routeKey !== expectedRouteKey) ||
-      (expectedOperationId && operationId && operationId !== expectedOperationId))
-  ) {
-    throw new Error('Meta Ads status returned a different research operation.');
-  }
-  if (meta && hasMetaAdsResults(payload)) {
-    const record = payload as Record<string, unknown>;
-    const output = record.output;
-    if (
-      routeKey !== expectedRouteKey ||
-      !operationId ||
-      (status !== 'processing' && status !== 'completed') ||
-      record.error ||
-      !output ||
-      typeof output !== 'object' ||
-      Array.isArray(output) ||
-      !Array.isArray((output as Record<string, unknown>).items)
-    ) {
-      throw new Error(
-        'Meta Ads reported that results were ready without a valid research result.',
-      );
-    }
-    return run;
-  }
-  if (status) {
-    if (
-      !isHostedRunSettled(payload, status) &&
-      !runHandle &&
-      !((meta || isTerminalRunStatus(status)) && operationId)
-    ) {
-      throw new Error(
-        `Research ${verb} returned unfinished work without a resumable run handle or operation identity.`,
-      );
-    }
-    return run;
-  }
-
-  throw new Error(
-    `Research ${verb} returned an unrecognized resume response without status.`,
-  );
-}
-
-async function resolveResearchResumeInput(input: {
-  context: HostedRequestContext | undefined;
-  flags: ParsedFlags;
-  verb: ResearchVerb;
-  routeKey?: string | null;
-}): Promise<{
-  outputPath: string | null;
-  preserveCheckpointOnError: boolean;
-  routeKey: string;
-  runHandle?: string;
-  sourceOperationId?: string;
-  recoveryRequest?: { input: Record<string, unknown>; skillName: string };
-}> {
-  const allowedKeys = new Set([
-    'json',
-    'output',
-    'poll-interval-seconds',
-    'resume-from',
-    'run-handle',
-    'wait-seconds',
-  ]);
-  for (const key of [...input.flags.values.keys(), ...input.flags.booleans]) {
-    if (!allowedKeys.has(key)) {
-      throw new Error(
-        `Unknown option for research ${input.verb} resume: --${key}.`,
-      );
-    }
-  }
-
-  const directRunHandle = input.flags.values.get('run-handle') ?? null;
-  const resumeFrom = input.flags.values.get('resume-from') ?? null;
-
-  if (input.context) {
-    if (resumeFrom) {
-      throw new Error(
-        `research ${input.verb} --resume-from is only available in the local CLI; the hosted runtime must pass its structured run handle.`,
-      );
-    }
-    if (!input.routeKey) {
-      throw new Error(
-        'research run resume requires the route key before --run-handle.',
-      );
-    }
-    return {
-      outputPath: input.flags.values.get('output') ?? null,
-      preserveCheckpointOnError: false,
-      routeKey: input.routeKey,
-      runHandle: requireFlag(input.flags, 'run-handle'),
-    };
-  }
-
-  if (directRunHandle) {
-    throw new Error(
-      `Direct --run-handle is not accepted by the local CLI. Use research ${input.verb} --resume-from <result.json>.`,
-    );
-  }
-  if (input.flags.values.has('output')) {
-    throw new Error(
-      `research ${input.verb} --resume-from updates its checkpoint file directly; do not also pass --output.`,
-    );
-  }
-
-  const checkpointPath = path.resolve(requireFlag(input.flags, 'resume-from'));
-  const checkpoint = await readJsonFile(checkpointPath);
-  const { routeKey, runHandle, operationId, status, resultsReady } = readResearchRun(checkpoint);
-  const settled = status !== null && isHostedRunSettled(checkpoint, status);
-  // V2 can contain both IDs with no stored run behind its signed handle.
-  const hasDurableMetaIdentity =
-    isPreservedResearchRoute(routeKey) && operationId !== null &&
-    (resultsReady !== null || !runHandle);
-  const acceptedMeta =
-    hasDurableMetaIdentity && status !== null &&
-    status !== 'submission_unknown' && !settled;
-  if (settled || acceptedMeta) {
-    // Reopening an accepted Meta run or a completed result is a status read.
-    // Use only the original identity, even if the run is no longer available.
-    if (
-      (status === 'completed' || acceptedMeta) &&
-      routeKey &&
-      (operationId || runHandle)
-    ) {
-      const record = checkpoint as Record<string, unknown>;
-      const saved = record.researchRecovery;
-      if (typeof record.accountId === 'string' || (saved && typeof saved === 'object' && !Array.isArray(saved))) {
-        const config = await readLocalConfig();
-        const currentAccount = config?.accountId ?? config?.userId;
-        if (typeof record.accountId === 'string' && record.accountId !== currentAccount) {
-          throw new Error('This research checkpoint belongs to another account. Resume in its original account/environment.');
-        }
-        if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-          const metadata = saved as Record<string, unknown>;
-          const auth = await resolveFreshRemoteAuth();
-          if (metadata.schemaVersion !== 1 || metadata.accountId !== currentAccount ||
-              metadata.apiOrigin !== new URL(auth.apiBaseUrl).origin) {
-            throw new Error('This research checkpoint is invalid or belongs to another account or environment. Resume in its original account/environment.');
-          }
-        }
-      }
-      return { outputPath: checkpointPath, preserveCheckpointOnError: true, routeKey,
-        ...(operationId && (!isPreservedResearchRoute(routeKey) || hasDurableMetaIdentity) ? { sourceOperationId: operationId } : { runHandle: runHandle! }) };
-    }
-    throw new Error(
-      `Research ${input.verb} checkpoint is already terminal (${status}).`,
-    );
-  }
-  if (!runHandle && operationId && routeKey && status && isTerminalRunStatus(status)) {
-    // A failed provider can have no handle while release of its original
-    // reserve is pending. This identity permits status recovery only.
-    return { outputPath: checkpointPath, preserveCheckpointOnError: true, routeKey, sourceOperationId: operationId };
-  }
-  const recovery = checkpoint && typeof checkpoint === 'object' && !Array.isArray(checkpoint)
-    ? (checkpoint as Record<string, unknown>).researchRecovery
-    : null;
-  if (!runHandle && recovery && typeof recovery === 'object' && !Array.isArray(recovery)) {
-    const saved = recovery as Record<string, unknown>;
-    const auth = await resolveFreshRemoteAuth();
-    const config = await readLocalConfig();
-    if (saved.schemaVersion !== 1 || !routeKey ||
-        typeof saved.operationId !== 'string' || !saved.operationId ||
-        typeof saved.skillName !== 'string' || !saved.skillName ||
-        !saved.input || typeof saved.input !== 'object' || Array.isArray(saved.input) ||
-        saved.apiOrigin !== new URL(auth.apiBaseUrl).origin ||
-        saved.accountId !== (config?.accountId ?? config?.userId)) {
-      throw new Error('This research checkpoint is invalid or belongs to another account or environment. Resume in its original account/environment.');
-    }
-    return { outputPath: checkpointPath, preserveCheckpointOnError: true, routeKey, sourceOperationId: saved.operationId, recoveryRequest: {input: saved.input as Record<string, unknown>, skillName: saved.skillName} };
-  }
-  if (!runHandle) {
-    throw new Error(
-      `Research ${input.verb} checkpoint contains no resumable run handle: ${checkpointPath}`,
-    );
-  }
-  if (!routeKey) {
-    throw new Error(
-      `Research ${input.verb} checkpoint contains no route key: ${checkpointPath}`,
-    );
-  }
-
-  return {
-    outputPath: checkpointPath,
-    preserveCheckpointOnError: true,
-    routeKey,
-    runHandle,
-  };
-}
-
-// Parse the shared `--wait-seconds` / `--poll-interval-seconds` pair used by
-// every resumable hosted run verb.
 function resolveHostedRunWaitFlags(flags: ParsedFlags): {
   pollIntervalMs: number;
   waitBudgetMs: number;
@@ -1869,100 +1417,6 @@ function resolveHostedRunWaitFlags(flags: ParsedFlags): {
       maxSeconds: HOSTED_RUN_MAX_WAIT_SECONDS,
     }),
   };
-}
-
-function createResearchStatusTracker(input: {
-  expectedOperationId?: string | null;
-  hasDurableMetaIdentity: boolean;
-  meta: boolean;
-  onObserved?: () => void;
-  outputPath: string | null;
-  routeKey: string | null;
-  runHandle: string | null | undefined;
-  operationId: string | null | undefined;
-  verb: ResearchVerb;
-  writeCheckpoint: boolean;
-}) {
-  let currentHandle = input.runHandle ?? null;
-  let currentOperationId = input.operationId ?? null;
-  let hasDurableMetaIdentity = input.hasDurableMetaIdentity;
-
-  const getIdentity = (): MetaResearchStreamIdentity =>
-    currentOperationId && (hasDurableMetaIdentity || !currentHandle)
-      ? { sourceOperationId: currentOperationId }
-      : { runHandle: currentHandle! };
-
-  const onPayload = async (payload: unknown) => {
-    const observed = assertResearchResumePayload(
-      payload,
-      input.verb,
-      input.routeKey,
-      input.expectedOperationId ?? currentOperationId,
-    );
-    input.onObserved?.();
-    currentHandle = observed.runHandle ?? currentHandle;
-    if (input.meta) {
-      currentOperationId = observed.operationId ?? currentOperationId;
-      if (observed.resultsReady !== null && currentOperationId) {
-        hasDurableMetaIdentity = true;
-      }
-    }
-    if (input.writeCheckpoint && input.outputPath) {
-      await writeResult(payload, input.outputPath, false);
-    }
-  };
-
-  return {
-    getIdentity,
-    hasRunHandle: () => Boolean(currentHandle),
-    onPayload,
-  };
-}
-
-async function pollResearchRun(
-  routeKey: string | null,
-  flags: ParsedFlags,
-  input: {
-    pollIntervalMs: number;
-    waitBudgetMs: number;
-    pollOnce: (timeoutMs?: number, dispatcherScope?: ProxyDispatcherScope) => Promise<unknown>;
-    sse?: {
-      context?: HostedRequestContext;
-      getIdentity: () => MetaResearchStreamIdentity;
-      onPayload: (payload: unknown) => Promise<void>;
-    };
-  },
-) {
-  const meta = isPreservedResearchRoute(routeKey);
-  const customInterval = flags.values.has('poll-interval-seconds');
-  const dispatcherScope = meta ? createProxyDispatcherScope() : undefined;
-  const pollFallback = (remainingWaitBudgetMs: number) =>
-    pollHostedRunUntilSettled({
-      waitBudgetMs: remainingWaitBudgetMs,
-      pollIntervalMs: meta && !customInterval ? 1000 : input.pollIntervalMs,
-      initialPollIntervalMs: !meta && !customInterval ? 2000 : undefined,
-      retryTransientErrors: meta,
-      scheduleFromRequestStart: meta,
-      stopWaiting: meta ? hasMetaAdsResults : undefined,
-      readStatus: readResearchRunStatus,
-      pollOnce: (timeoutMs) => input.pollOnce(timeoutMs, dispatcherScope),
-    });
-  try {
-    if (meta && !customInterval && input.waitBudgetMs > 0 && input.sse) {
-      return await waitForMetaResearchViaSse({
-        context: input.sse.context,
-        dispatcherScope,
-        fallbackPoll: pollFallback,
-        getIdentity: input.sse.getIdentity,
-        onPayload: input.sse.onPayload,
-        routeKey: routeKey ?? undefined,
-        waitBudgetMs: input.waitBudgetMs,
-      });
-    }
-    return await pollFallback(input.waitBudgetMs);
-  } finally {
-    await dispatcherScope?.close();
-  }
 }
 
 function resolveHostedSubmitWaitFlags(flags: ParsedFlags): {
@@ -1999,8 +1453,6 @@ function resolveHostedSubmitWaitOption(
   return wait ? resolveHostedSubmitWaitFlags(flags) : null;
 }
 
-// Parse a `--<key> <seconds>` duration flag (decimals allowed) into
-// milliseconds, fail-fast on anything outside its domain.
 function resolvePositiveSecondsFlag(
   flags: ParsedFlags,
   key: string,
@@ -2017,8 +1469,6 @@ function resolvePositiveSecondsFlag(
     !Number.isFinite(seconds) ||
     seconds < minimum ||
     seconds > domain.maxSeconds ||
-    // Sub-millisecond positive values (e.g. 0.0004) round to 0ms and would
-    // escape the exclusive-zero domain (0ms poll interval = unthrottled loop).
     (!domain.allowZero && milliseconds === 0)
   ) {
     throw new Error(
@@ -2028,11 +1478,6 @@ function resolvePositiveSecondsFlag(
   return milliseconds;
 }
 
-// Resolve a media-generation endpoint by key across ALL media verbs (create /
-// transcribe / …). `media estimate <endpoint-key>` addresses the endpoint
-// directly (no verb positional), so it needs the endpoint's surface + fields
-// without knowing which verb owns it. Returns null for an unknown key or a
-// non-media-generation target (e.g. the video-analysis model).
 function findMediaGenerationEndpointTarget(
   endpointKey: string,
 ): ResolvedVerbTarget | null {
@@ -2045,19 +1490,15 @@ function findMediaGenerationEndpointTarget(
   return null;
 }
 
-// `postplus media estimate <endpoint-key> --<same flags/--request as create>`.
-// Prices a media-generation request WITHOUT reserving credit or writing the
-// ledger: it builds the SAME canonical input the real submit builds (shared
-// buildMediaVerbInput / resolveRequestBody + assertModelledFieldValuesInRange),
-// then posts `{capability, endpointKey, input}` to the estimate boundary. The
-// dry-run flags --hosted-operation-id are rejected —
-// they belong only to a spend submit.
 async function runMediaEstimate(
   args: string[],
   context: HostedRequestContext | undefined,
 ): Promise<number | unknown> {
   const [endpointKey, ...rest] = args;
-  if (args.some(isHelp) && (!endpointKey || isHelp(endpointKey) || endpointKey.startsWith('-'))) {
+  if (
+    (args[0] === 'help' || args.some(isHelpFlag)) &&
+    (!endpointKey || isHelp(endpointKey) || endpointKey.startsWith('-'))
+  ) {
     printDomainVerbHelp();
     return 0;
   }
@@ -2074,7 +1515,7 @@ async function runMediaEstimate(
     );
   }
 
-  if (rest.some(isHelp)) {
+  if (rest[0] === 'help' || rest.some(isHelpFlag)) {
     process.stdout.write(
       `PostPlus CLI - media estimate ${endpointKey}\n\n  Read-only PostPlus credit estimate. Takes the same public inputs as the matching media submit command for ${endpointKey}.\n  Usage:\n    postplus media estimate ${endpointKey} ${resolved.surface === 'flags' ? '--<role-or-intent flags>' : '--request <input.json>'} [--json] [--output <result.json>]\n\n  Examples:\n    postplus media schema --endpoint ${endpointKey} --json\n\n  Next:\n    Supply the matching submit inputs to estimate credits; approve spending separately before submitting.\n`,
     );
@@ -2094,13 +1535,7 @@ async function runMediaEstimate(
         );
   let input = built.input;
 
-  // Same schema-driven early validation the submit path runs, so an out-of-enum
-  // value fast-fails locally before the estimate call — and the estimate prices
-  // exactly the request a subsequent submit would send.
   assertModelledFieldValuesInRange(endpointKey, endpoint.fields, input);
-  // An exact quote uses the same canonical media request as submit. Local files
-  // are durably staged here (uncharged and cacheable), so the later approved
-  // submit reuses the same reference instead of introducing a second input path.
   input = await resolveManifestMediaInputs({
     endpointKey,
     fields: endpoint.fields,
@@ -2137,9 +1572,6 @@ async function runMediaEstimate(
   );
 }
 
-// Flags-surface input for estimate: identical flag→field mapping to the submit
-// path (runMediaVerbFlags), reusing the shared buildMediaVerbInput. Rejects the
-// spend-only control flags (operation id).
 function buildEstimateFlagsInput(
   endpoint: ManifestEndpoint,
   endpointKey: string,
@@ -2199,8 +1631,6 @@ function buildEstimateFlagsInput(
   };
 }
 
-// Request-json-surface input for estimate: reads the same nested envelope the
-// submit path reads from --request, rejecting runner-managed fields.
 async function buildEstimateRequestJsonInput(
   endpoint: ManifestEndpoint,
   endpointKey: string,
@@ -2301,11 +1731,6 @@ function buildMediaVerbInput(input: {
       continue;
     }
 
-    // Enum / numeric-range membership (with canonicalize-faithful casing) is gated
-    // once by assertModelledFieldValuesInRange after the input is built — not here —
-    // so a mixed-case "4K" is not wrongly rejected by a raw includes() check. This
-    // path only parses the flag string into its typed value; the number floor below
-    // keeps a non-range number field (e.g. transcription duration_seconds) positive.
     if (field.type === 'number') {
       const parsed = Number(raw);
       const modelledNonPositive =
@@ -2323,419 +1748,17 @@ function buildMediaVerbInput(input: {
   return record;
 }
 
-// Manifest-driven semantic Research surface. The route contract supplies every
-// accepted flag and default; the CLI sends only canonical product intent. The Web
-// privately compiles that intent to the execution request.
-async function runResearchRun(
-  args: string[],
-  context: HostedRequestContext | undefined,
-): Promise<number | unknown> {
-  const [first, ...rest] = args;
-  const verb = 'run';
-  const targets = RESEARCH_VERB_TARGETS.get(verb);
-  const hasRoute = Boolean(first && !first.startsWith('-') && !isHelp(first));
-  const routeKey = hasRoute ? first : null;
-  const resumeArgs = hasRoute ? rest : args;
-  const isResume = resumeArgs.some(
-    (arg) => arg === '--resume-from' || arg === '--run-handle',
-  );
-
-  if (args.some(isHelp) && (!hasRoute || isResume)) {
-    if (routeKey) assertKnownResearchRoute(targets, routeKey);
-    printResearchHelp();
-    return 0;
-  }
-
-  if (!hasRoute || isResume) {
-    const flags = parseFlags(resumeArgs, new Set(['json']));
-    const {
-      outputPath,
-      preserveCheckpointOnError,
-      routeKey: resumeRouteKey,
-      runHandle,
-      sourceOperationId,
-      recoveryRequest,
-    } = await resolveResearchResumeInput({
-      context,
-      flags,
-      verb,
-      routeKey,
-    });
-    assertKnownResearchRoute(targets, resumeRouteKey);
-    const wait = resolveHostedRunWaitFlags(flags);
-    const meta = isPreservedResearchRoute(resumeRouteKey);
-    let mayRecoverAdmission = !!recoveryRequest;
-    const tracker = createResearchStatusTracker({
-      hasDurableMetaIdentity: meta && !!sourceOperationId,
-      meta,
-      onObserved: () => {
-        mayRecoverAdmission = false;
-      },
-      operationId: sourceOperationId,
-      outputPath,
-      routeKey: resumeRouteKey,
-      runHandle,
-      verb,
-      writeCheckpoint: Boolean(outputPath),
-    });
-
-    return dispatchHostedCommand(
-      {
-        request: () =>
-          pollResearchRun(resumeRouteKey, flags, {
-            ...wait,
-            ...(mayRecoverAdmission
-              ? {}
-              : {
-                  sse: {
-                    context,
-                    getIdentity: tracker.getIdentity,
-                    onPayload: tracker.onPayload,
-                  },
-                }),
-            pollOnce: async (timeoutMs, dispatcherScope) => {
-              let payload: unknown;
-              const identity = tracker.getIdentity();
-              try { payload = await postHostedJson({
-                body: { routeKey: resumeRouteKey, ...identity },
-                pathName: '/api/postplus-cli/hosted/research',
-                skillName: null,
-                context,
-                statusRead: meta,
-                timeoutMs,
-                dispatcherScope,
-              }); } catch (error) {
-                if (tracker.hasRunHandle() || !mayRecoverAdmission || !sourceOperationId || !recoveryRequest ||
-                    !(error instanceof HostedProductRequestError) || error.httpStatus !== 404 ||
-                    error.productError.code !== 'postplus_cli_hosted_async_run_not_found') throw error;
-                // Typed absence only. The durable unique row admits at most
-                // one dispatch even if the delayed original races this call.
-                mayRecoverAdmission = false;
-                payload = await postHostedJson({body: {routeKey: resumeRouteKey, operationId: sourceOperationId, input: recoveryRequest.input}, pathName: '/api/postplus-cli/hosted/research', skillName: recoveryRequest.skillName, context});
-              }
-              await tracker.onPayload(payload);
-              return payload;
-            },
-          }),
-        errorInputLabel: 'research-run-handle',
-        json: flags.booleans.has('json'),
-        outputPath,
-        preserveOutputOnProductError: preserveCheckpointOnError,
-        asyncResume: (payload) => extractResearchResume(payload, verb, outputPath),
-      },
-      context,
-    );
-  }
-
-  const resolved = targets?.get(routeKey!);
-  if (!resolved) {
-    const valid = targets ? [...targets.keys()].join(', ') : '';
-    throw new Error(`Unknown research route ${routeKey}. Valid: ${valid}.`);
-  }
-
-  if (rest.some(isHelp)) {
-    printResearchRouteHelp(routeKey!, resolved);
-    return 0;
-  }
-
-  const contract = readResolvedResearchContract(routeKey!, resolved);
-  const flagToField = new Map<string, ManifestField>();
-  const booleanKeys = new Set<string>(['json', 'wait']);
-  const arrayKeys = new Set<string>();
-  for (const field of contract.fields) {
-    const key = field.flag!.replace(/^--/u, '');
-    flagToField.set(key, field);
-    if (field.type === 'boolean') {
-      booleanKeys.add(key);
-    }
-    if (field.repeatable) {
-      arrayKeys.add(key);
-    }
-  }
-
-  const flags = parseFlags(rest, booleanKeys, arrayKeys);
-  const controlKeys = new Set([
-    'hosted-operation-id',
-    'json',
-    'output',
-    'poll-interval-seconds',
-    'skill',
-    'wait',
-    'wait-seconds',
-  ]);
-  for (const key of [
-    ...flags.values.keys(),
-    ...flags.booleans,
-    ...flags.arrays.keys(),
-  ]) {
-    if (!flagToField.has(key) && !controlKeys.has(key)) {
-      throw new Error(`Unknown option for research run: --${key}.`);
-    }
-  }
-
-  const outputPath = flags.values.get('output') ?? null;
-  if (!context && !outputPath) {
-    throw new Error(
-      'Local research run requires --output <result.json> so an asynchronous run has a durable checkpoint.',
-    );
-  }
-  const input = buildResearchIntent(routeKey!, contract, flags);
-  const skillName = flags.values.get('skill') ?? resolved.skill;
-  const operationId =
-    flags.values.get('hosted-operation-id') ??
-    `postplus-cli:research:run:${routeKey}:${randomUUID()}`;
-  const wait = resolveHostedSubmitWaitOption(flags);
-  const meta = isPreservedResearchRoute(routeKey);
-  let checkpointWritten = false;
-
-  return dispatchHostedCommand(
-    {
-      request: async () => {
-        if (!context && outputPath) {
-          const auth = await resolveFreshRemoteAuth();
-          const config = await readLocalConfig();
-          const accountId = config?.accountId ?? config?.userId;
-          if (!accountId) throw new Error('Sign in before submitting research.');
-          await writeResult({
-            routeKey, operationId, status: 'submission_unknown',
-            researchRecovery: { schemaVersion: 1, accountId, apiOrigin: new URL(auth.apiBaseUrl).origin, operationId, input, skillName },
-          }, outputPath, false);
-          checkpointWritten = true;
-        }
-        let submitted: unknown;
-        try { submitted = await postHostedJson({
-          body: {
-            routeKey,
-            input,
-            operationId,
-          },
-          pathName: '/api/postplus-cli/hosted/research',
-          skillName,
-          context,
-        }); } catch (error) {
-          if (error instanceof PostPlusClientUpgradeRequiredError && checkpointWritten && outputPath) {
-            error.recoveryArgs = ['research', 'run', '--resume-from', path.resolve(outputPath), ...(flags.booleans.has('json') ? ['--json'] : [])];
-          }
-          throw error;
-        }
-        const run = assertResearchResumePayload(submitted, verb, routeKey, operationId);
-        if (
-          !wait ||
-          !run.status ||
-          (meta && hasMetaAdsResults(submitted)) ||
-          isHostedRunSettled(submitted, run.status)
-        ) {
-          return submitted;
-        }
-        if (!run.runHandle && !run.operationId) {
-          throw new Error(
-            `Research run returned unfinished status ${run.status} without a resumable run identity.`,
-          );
-        }
-        if (!context && outputPath) {
-          await writeResult(submitted, outputPath, false);
-          checkpointWritten = true;
-        }
-        const tracker = createResearchStatusTracker({
-          expectedOperationId: operationId,
-          hasDurableMetaIdentity: meta && run.resultsReady !== null,
-          meta,
-          operationId: run.operationId,
-          outputPath,
-          routeKey,
-          runHandle: run.runHandle,
-          verb,
-          writeCheckpoint: !context && Boolean(outputPath),
-        });
-        return pollResearchRun(routeKey, flags, {
-          ...wait,
-          sse: {
-            context,
-            getIdentity: tracker.getIdentity,
-            onPayload: tracker.onPayload,
-          },
-          pollOnce: async (timeoutMs, dispatcherScope) => {
-            const identity = tracker.getIdentity();
-            const payload = await postHostedJson({
-              body: { routeKey, ...identity },
-              pathName: '/api/postplus-cli/hosted/research',
-              skillName: null,
-              context,
-              statusRead: meta,
-              timeoutMs,
-              dispatcherScope,
-            });
-            await tracker.onPayload(payload);
-            return payload;
-          },
-        });
-      },
-      errorInputLabel: `research-run-${routeKey}`,
-      json: flags.booleans.has('json'),
-      outputPath,
-      preserveOutputOnProductError: () => checkpointWritten,
-      preservedOutputRecovery: () =>
-        checkpointWritten && outputPath
-          ? [
-              'Research submission or progress could not be confirmed. Query the original operation; do not resubmit.',
-              `Checkpoint preserved at ${path.resolve(outputPath)}.`,
-              `Resume: postplus research ${verb} --resume-from ${shellQuoteArg(
-                path.resolve(outputPath),
-              )}`,
-            ].join(' ')
-          : null,
-      asyncResume: (payload) =>
-        extractResearchResume(payload, verb, outputPath),
-    },
-    context,
-  );
-}
-
-function assertKnownResearchRoute(
-  targets: Map<string, ResolvedVerbTarget> | undefined,
-  routeKey: string,
-): void {
-  if (!targets?.has(routeKey)) {
-    throw new Error(
-      `Unknown research route ${routeKey}. Valid: ${targets ? [...targets.keys()].join(', ') : ''}.`,
-    );
-  }
-}
-
-function readResolvedResearchContract(
-  routeKey: string,
-  resolved: ResolvedVerbTarget,
-): { fields: readonly ManifestField[]; requiredAnyOf?: readonly string[] } {
-  const contract = resolved.collection ?? resolved.source;
-  if (!contract || contract.routeKey !== routeKey) {
-    throw new Error(
-      `Research route ${routeKey} has no semantic field contract.`,
-    );
-  }
-  return contract;
-}
-
-function buildResearchIntent(
-  routeKey: string,
-  contract: {
-    fields: readonly ManifestField[];
-    requiredAnyOf?: readonly string[];
-  },
-  flags: ParsedFlags,
-): Record<string, unknown> {
-  const input: Record<string, unknown> = {};
-  const fieldByName = new Map(
-    contract.fields.map((field) => [field.name, field]),
-  );
-  for (const field of contract.fields) {
-    const key = field.flag!.replace(/^--/u, '');
-    if (field.repeatable) {
-      const list = flags.arrays.get(key) ?? [];
-      if (list.length === 0) {
-        if (field.required) {
-          throw new Error(
-            `Missing required option --${key} for research run ${routeKey}.`,
-          );
-        }
-        continue;
-      }
-      if (field.format === 'url') {
-        list.forEach((value) => assertCliPublicHttpsUrl(key, value));
-      }
-      input[field.name] = list;
-      continue;
-    }
-
-    if (field.type === 'boolean') {
-      const explicit = flags.booleanValues.get(key);
-      if (explicit !== undefined) {
-        input[field.name] = explicit;
-      } else if (typeof field.default === 'boolean') {
-        input[field.name] = field.default;
-      }
-      continue;
-    }
-
-    const raw = flags.values.get(key);
-    if (raw === undefined) {
-      if (field.default !== undefined) {
-        input[field.name] = field.default;
-      } else if (field.required) {
-        throw new Error(
-          `Missing required option --${key} for research run ${routeKey}.`,
-        );
-      }
-      continue;
-    }
-
-    if (field.type === 'number') {
-      const parsed = Number(raw);
-      if (
-        !Number.isFinite(parsed) ||
-        (field.integer === true && !Number.isInteger(parsed)) ||
-        (field.min !== undefined && parsed < field.min) ||
-        (field.max !== undefined && parsed > field.max)
-      ) {
-        throw new Error(`--${key} is outside the supported numeric range.`);
-      }
-      input[field.name] = parsed;
-      continue;
-    }
-
-    if (field.enumValues && !field.enumValues.includes(raw)) {
-      throw new Error(
-        `--${key} must be one of: ${field.enumValues.join(', ')}.`,
-      );
-    }
-    if (field.format === 'url') {
-      assertCliPublicHttpsUrl(key, raw);
-    }
-    input[field.name] = raw;
-  }
-
-  if (
-    contract.requiredAnyOf &&
-    !contract.requiredAnyOf.some((name) => {
-      const value = input[name];
-      return Array.isArray(value) ? value.length > 0 : value !== undefined;
-    })
-  ) {
-    const accepted = contract.requiredAnyOf.map(
-      (name) => fieldByName.get(name)?.flag ?? name,
-    );
-    throw new Error(
-      `research run ${routeKey} requires at least one of: ${accepted.join(', ')}.`,
-    );
-  }
-
-  return input;
-}
-
-function assertCliPublicHttpsUrl(key: string, value: string): void {
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== 'https:') {
-      throw new Error('protocol');
-    }
-  } catch {
-    throw new Error(`--${key} must be a valid public HTTPS URL.`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-
 async function runHostedSchema(
   domain: HostedDomain,
   args: string[],
   context: HostedRequestContext | undefined,
 ): Promise<number | unknown> {
-  if (args.some(isHelp)) {
-    if (domain === 'research') printResearchHelp();
-    else printDomainVerbHelp();
+  if (args[0] === 'help' || args.some(isHelpFlag)) {
+    printDomainVerbHelp();
     return 0;
   }
   const flags = parseFlags(args, new Set(['json']));
-  const allowedFlags = domain === 'media' ? new Set(['endpoint']) : new Set(['route']);
+  const allowedFlags = new Set(['endpoint']);
 
   for (const key of flags.values.keys()) {
     if (!allowedFlags.has(key)) {
@@ -2746,12 +1769,8 @@ async function runHostedSchema(
   const report = buildHostedRequestSchemaReport({
     domain,
     endpointKey: flags.values.get('endpoint') ?? null,
-    routeKey: flags.values.get('route') ?? null,
   });
 
-  // In-process / context path: RETURN the structured catalog so the model
-  // receives it as the call result. The bin path (no context) keeps writeJson +
-  // return 0 for human CLI stdout output. Mirrors the spend-verb dispatch.
   if (context) {
     return report;
   }
@@ -2774,26 +1793,6 @@ function extractMediaPollResume(
   return `postplus media poll --handle ${shellQuoteArg(id)}${
     outputPath ? ` --output ${shellQuoteArg(outputPath)}` : ''
   }`;
-}
-
-function extractResearchResume(
-  payload: unknown,
-  verb: ResearchVerb,
-  outputPath: string | null,
-): string | null {
-  const { routeKey, runHandle, operationId, status } = readResearchRun(payload);
-  if ((!runHandle && !operationId) || !outputPath) {
-    return null;
-  }
-  if (
-    (isPreservedResearchRoute(routeKey) && hasMetaAdsResults(payload)) ||
-    (status && isHostedRunSettled(payload, status))
-  ) {
-    return null;
-  }
-  return `postplus research ${verb} --resume-from ${shellQuoteArg(
-    path.resolve(outputPath),
-  )}`;
 }
 
 async function readJsonFile(filePath: string): Promise<unknown> {
@@ -2825,7 +1824,6 @@ function parseFlags(
     }
     const key = arg.slice(2);
     if (booleanFlags.has(key)) {
-      // Optional explicit value: `--flag true|false`. Bare presence = true.
       const next = args[index + 1];
       if (next === 'true' || next === 'false') {
         booleanValues.set(key, next === 'true');
@@ -2870,38 +1868,23 @@ function isHelp(value: string): boolean {
   return value === 'help' || value === '--help' || value === '-h';
 }
 
-function printResearchHelp(): void {
-  process.stdout.write(`PostPlus CLI - research commands
-
-Usage:
-  postplus research run <route> --<semantic flags> --wait --output <result.json>
-  postplus research run --resume-from <result.json> [--wait-seconds <n>] [--poll-interval-seconds <n>] [--json]
-  postplus research schema [--route <route>] [--json]
-  postplus research report --input <result.json> [--analysis <findings.json>] --output <research.html>
-  postplus research report --analysis-schema
-
-Run \`postplus research run <route> --help\` for route-specific flags.
-Collect public research evidence or resume an existing hosted research run.
-
-Examples:
-  postplus research schema --json
-  postplus research run --resume-from ./result.json --json
-
-Next:
-  Choose a route from the schema and inspect its help before submitting a request.
-  --help, -h never submits a request or reads a resume file.
-`);
+function isHelpFlag(value: string): boolean {
+  return value === '--help' || value === '-h';
 }
 
 function printDomainVerbHelp(): void {
-  const verbUsage = [...MEDIA_VERB_ENDPOINTS.keys()]
-    .map(
-      (verb) =>
-        `  postplus media ${verb} <endpoint-key> --<intent/default flags> [--wait] [--json] [--output <result.json>]\n`,
-    )
-    .join('') +
-    '  postplus media estimate <endpoint-key> --<same flags/--request as matching submit verb> [--json]\n' +
-    '  postplus media poll --handle <run-id> [--capability <media-generation|video-analysis>] [--wait-seconds <n>] [--poll-interval-seconds <n>] [--debug] [--json] [--output <result-file>]\n' +
+  const verbUsage =
+    [...MEDIA_VERB_ENDPOINTS.keys()]
+      .sort()
+      .map(
+        (verb) =>
+          `  postplus media ${verb} <endpoint-key> --<intent/default flags> [--wait] [--json] [--output <result.json>]\n`,
+      )
+      .join('') +
+    '  postplus media estimate <endpoint-key> --<same flags as matching submit verb> [--json]\n' +
+    '  postplus media upload --input-file <path> [--mime <type>] [--skill <skill-id>] [--json] [--output <result.json>]\n' +
+    '  postplus media download (--reference <postplus-media://...> | --url <https://...>) --output-file <path> [--restart] [--skill <skill-id>] [--debug] [--json] [--output <result.json>]\n' +
+    '  postplus media poll --handle <run-id> [--wait-seconds <n>] [--poll-interval-seconds <n>] [--debug] [--json] [--output <result-file>]\n' +
     '  postplus media poll --resume-from <checkpoint.json> [--wait-seconds <n>] [--output <result-file>]\n' +
     '    (poll waits in-command: re-checks every 8s until terminal or the 45s default budget ends; --wait-seconds 0 = single check)\n';
 
@@ -2910,10 +1893,12 @@ function printDomainVerbHelp(): void {
 Usage:
 ${verbUsage}  postplus media schema [--endpoint <endpoint-key>] [--json]
 
-Create or analyze media, estimate credits, and retrieve an existing run.
+Generate images or Seedance 2.5 videos (uses Top-Up credits), estimate credits,
+stage/download media files, and poll existing generation runs.
 
 Examples:
   postplus media schema --json
+  postplus media generate-image image-gpt-image-2-text --prompt "..." --wait --json
   postplus media poll --handle <run-id> --json
 
 Next:
@@ -2922,63 +1907,12 @@ Next:
 `);
 }
 
-// Per-endpoint `--help` for a media-generation endpoint (and the video-analysis
-// model). Renders the endpoint's field-level contract grouped into the envelope's
-// three classes — intent (you write it), default (manifest-defaulted; write only
-// to deviate), runner-managed (minted by the CLI; never an input) — using the
-// manifest as the SSOT for flags, enum sets, ranges, and defaults.
 function printMediaEndpointHelp(
   domain: 'media',
   verb: string,
   targetKey: string,
   resolved: ResolvedVerbTarget,
 ): void {
-  // video-analysis uses normalized role flags; execution details stay server-side.
-  if (resolved.capability === 'video-analysis') {
-    const fields = resolved.model?.fields ?? [];
-    process.stdout.write(`PostPlus CLI - ${domain} ${verb} ${targetKey}
-
-  Surface: flags (normalized media intent)
-  Usage:
-    postplus ${domain} ${verb} ${targetKey} ${formatFlagsUsage(fields)} [--start-seconds <n>] [--end-seconds <n>] [--frame-interval-seconds <n>] [--json] [--output <contact-sheet.json>]
-    postplus ${domain} ${verb} ${targetKey} ${formatFlagsUsage(fields)} --cloud [--video-seconds <n>] [--wait-seconds <n>] [--poll-interval-seconds <n>] [--output <analysis.md>]
-
-  --video <video>    Local video path or HTTPS video/social URL. Supported social
-                    sources: TikTok, Instagram, Facebook Reels/Ads and YouTube.
-                    The CLI prepares a local contact sheet first: one frame per
-                    second, scene-change candidates and the last decoded frame.
-                    For X, obtain a video file or direct media URL first.
-                    Existing PostPlus media references use their owned read URL.
-  Default: returns visual evidence for your Agent to inspect, without cloud
-  inference. Local files need no account connection; source collection may cost
-  credits. The JSON output identifies every frame and measured timestamp.
-  --start-seconds / --end-seconds  Refine only this elapsed-time interval locally.
-  --frame-interval-seconds <n>     Local sampling interval (default 1); use a smaller
-                                 interval for fast action or brief subtitles.
-  --cloud           Use only after inspecting the contact sheet when important
-                    spoken content needed for the answer is not covered by subtitles.
-                    Reuse the returned local video to avoid collecting it again.
-                    Local sheets are prepared before cloud upload as well.
-  Cloud PostPlus analysis uses one fixed prompt for the full original audiovisual
-  timeline. Custom prompts and cropped/range-based cloud analysis are unsupported.
-  --video-seconds <n>  Optional duration hint. Validated local/Google media metadata
-                    takes precedence; omit this hint when duration is unknown.
-  Cloud analysis polls the same durable run until completion or timeout; use the
-  returned poll/resume action for any existing task, including pre-update tasks.
-  Runner-managed (minted by the CLI; never in the body): operationId
-
-  Examples:
-    postplus ${domain} ${verb} ${targetKey} --video ./reference.mp4 --json
-    postplus ${domain} ${verb} ${targetKey} --video ./reference.mp4 --start-seconds 4 --end-seconds 5 --frame-interval-seconds 0.1 --json
-    postplus ${domain} ${verb} ${targetKey} --video ./reference.mp4 --cloud --output ./analysis.md
-
-  Next:
-    Inspect the returned contact sheets. Resolve visual gaps locally; cloud is
-    for important speech that subtitles cannot establish, not a local-error fallback.
-`);
-    return;
-  }
-
   if (!resolved.endpoint) {
     throw new Error(
       `media ${verb} ${targetKey} resolved to a non-endpoint target.`,
@@ -3025,10 +1959,15 @@ function printMediaEndpointHelp(
     }
   }
 
-  lines.push('', '  Examples:',
+  lines.push(
+    '',
+    '  Examples:',
     `    postplus media schema --endpoint ${targetKey} --json`,
     `    postplus media ${verb} ${targetKey} ${isFlagsSurface ? formatFlagsUsage(fields) : '--request <input.json>'} --json`,
-    '', '  Next:', '    Supply the required inputs and review the credit estimate before submitting.');
+    '',
+    '  Next:',
+    '    Supply the required inputs and review the credit estimate before submitting.',
+  );
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
@@ -3038,8 +1977,6 @@ function formatFlagsUsage(fields: readonly ManifestField[]): string {
     if (field.class === 'runner-managed' || !field.flag) {
       continue;
     }
-    // Boolean flags: bare presence = true, optional explicit `true|false` value
-    // (the only way to switch a default-true boolean off).
     const token =
       field.type === 'boolean'
         ? `${field.flag} [true|false]`
@@ -3067,8 +2004,6 @@ function appendFieldGroup(
   lines.push('');
 }
 
-// Field detail: type, required/optional, enum set or numeric range, default, and
-// repeatable arity — all read from the manifest contract.
 function formatFieldDetail(field: ManifestField): string {
   const detail: string[] = [
     field.type === 'media-url'
@@ -3101,49 +2036,9 @@ function formatFieldDetail(field: ManifestField): string {
   return `  [${detail.join('; ')}]`;
 }
 
-function printResearchRouteHelp(
-  routeKey: string,
-  resolved: ResolvedVerbTarget,
-): void {
-  const contract = readResolvedResearchContract(routeKey, resolved);
-  const lines = [
-    `PostPlus CLI - research run ${routeKey}`,
-    '',
-    '  Usage:',
-    `    postplus research run ${routeKey} ${formatFlagsUsage(contract.fields)} --wait --output <result.json>`,
-    '',
-    '  Research intent:',
-  ];
-  for (const field of contract.fields) {
-    lines.push(
-      `    ${field.flag}${formatFieldDetail(field)}${field.description ? `  ${field.description}` : ''}`,
-    );
-  }
-  if (contract.requiredAnyOf) {
-    const names = new Map(
-      contract.fields.map((field) => [field.name, field.flag]),
-    );
-    lines.push(
-      '',
-      `  At least one required: ${contract.requiredAnyOf.map((name) => names.get(name) ?? name).join(', ')}`,
-    );
-  }
-  lines.push(
-    '',
-    '  Request translation, credit safeguards, and polling internals are handled by PostPlus.',
-    '', '  Examples:',
-    `    postplus research schema --route ${routeKey} --json`,
-    `    postplus research run ${routeKey} ${formatFlagsUsage(contract.fields)} --wait --output <result.json>`,
-    '', '  Next:', '    Provide the required research inputs, then inspect the returned evidence and run status.',
-  );
-  process.stdout.write(`${lines.join('\n')}\n`);
-}
-
 function writeJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
-
-
 
 function toMediaFileFingerprint(file: LocalMediaFile): MediaFileFingerprint {
   return {
@@ -3152,8 +2047,6 @@ function toMediaFileFingerprint(file: LocalMediaFile): MediaFileFingerprint {
     sizeBytes: file.sizeBytes,
   };
 }
-
-
 
 function createTransferProgressReporter() {
   let lastReportedAt = 0;
@@ -3185,6 +2078,8 @@ async function resolveTransferOwner(context: HostedRequestContext | undefined) {
   const auth = await resolveFreshRemoteAuth();
   const config = await readLocalConfig();
   const accountId = config?.accountId ?? config?.userId;
-  if (!accountId) throw new Error('Run postplus auth login to establish the media upload account.');
+  if (!accountId) {
+    throw new Error('Run postplus auth login to establish the media upload account.');
+  }
   return JSON.stringify([new URL(auth.apiBaseUrl).origin, accountId]);
 }

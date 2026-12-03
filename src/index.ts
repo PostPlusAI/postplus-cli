@@ -1,14 +1,8 @@
 #!/usr/bin/env node
-import { runAdLibraryCommand } from './ad-library.js';
-import { HostedProductRequestError } from './hosted-command-runtime.js';
-import { runWorkspaceCommand } from './workspace-commands.js';
-import { runChannelsCommand } from './channel-commands.js';
-import { runLibraryCommand } from './library-commands.js';
-import { formatSkillDiscovery } from './skill-discovery.js';
-import { PostPlusFailure, writeFailure, toFailureFact, formatFailure } from './failure-contract.js';
-import { buildVerbTargetIndex } from './hosted-manifest-index.js';
 import { readFile } from 'node:fs/promises';
 
+import { runAccountCommand } from './account-commands.js';
+import { runAdsCommand } from './ads-commands.js';
 import {
   formatAuthRefreshReport,
   refreshRemoteAuth,
@@ -24,6 +18,7 @@ import {
   formatAuthStatusReport,
   generateAuthStatusReport,
 } from './auth.js';
+import { runBrandCommand } from './brand-commands.js';
 import {
   PostPlusClientUpgradeRequiredError,
   readCurrentCliVersion,
@@ -31,19 +26,22 @@ import {
 } from './client-compatibility.js';
 import { formatDoctorReport, generateDoctorReport } from './doctor.js';
 import {
-  runBalanceCommand,
-  runRunsCommand,
-} from './hosted-account-commands.js';
-import {
-  runHostedDomainCommand,
-  runMediaFileCommand,
-} from './hosted-domain-commands.js';
+  PostPlusFailure,
+  formatFailure,
+  toFailureFact,
+  writeFailure,
+} from './failure-contract.js';
+import { runRunsCommand } from './hosted-account-commands.js';
+import { HostedProductRequestError } from './hosted-command-runtime.js';
+import { runHostedDomainCommand } from './hosted-domain-commands.js';
+import { buildVerbTargetIndex } from './hosted-manifest-index.js';
 import { assertConfigFilePermissions } from './local-state.js';
 import {
   type PostPlusSkillsInstallScope,
-  formatPostPlusSkillsInstallCommand,
   loadPublicSkillCatalog,
 } from './skill-catalog.js';
+import { formatSkillDiscovery } from './skill-discovery.js';
+import { resolvePostPlusSkillsScope } from './skill-installation.js';
 import {
   formatSkillBaselineVerifyReport,
   runPostPlusSkillUninstall,
@@ -51,8 +49,6 @@ import {
   runPostPlusSkillVerify,
 } from './skill-management.js';
 import { formatStatusReport, generateStatusReport } from './status.js';
-import { resolvePostPlusSkillsScope } from './skill-installation.js';
-import { runStudioCommand } from './studio.js';
 import {
   POSTPLUS_CLIENT_RECOVERY_ATTEMPT_ENV,
   clearUpdateCheckCache,
@@ -60,6 +56,22 @@ import {
   runCliSelfUpdateIfOutdated,
   runPostPlusClientUpgradeRecovery,
 } from './update-check.js';
+import { runWorkspaceCommand } from './workspace-commands.js';
+
+const RETIRED_COMMAND_MIGRATIONS: Readonly<Record<string, string>> = {
+  'ad-library':
+    'Use `postplus ads` (`search`, `similar`, `show`, `taxonomy`, `stats`) instead.',
+  research:
+    'Use `postplus ads search`, `postplus ads show`, or `postplus ads stats` for Meta Ad Library research.',
+  library:
+    'Use `postplus brand` (`preview`, `list`, `show`, `save`) for brand context, or `postplus media upload` / `download` for media files.',
+  'media-file':
+    'Use `postplus media upload` and `postplus media download` instead.',
+  channels:
+    'Marketing channel integrations and live social scraping were retired in PostPlus CLI v2.0. Use `postplus ads`, `postplus brand`, and `postplus media` instead.',
+  studio:
+    'Local Studio was removed in PostPlus CLI v2.0. Use `postplus ads`, `postplus brand`, and `postplus media` instead.',
+};
 
 function printAuthHelp(): void {
   process.stdout.write(`PostPlus CLI — auth commands
@@ -95,38 +107,27 @@ Start: postplus install → postplus list → describe the result you want to yo
 Use postplus <command> --help, -h, or postplus help <command> [subcommand].
 
 Usage:
+  postplus ads search|similar|show|taxonomy|stats ... [--json] [--output <result.json>]
+  postplus brand preview|list|show|save ... [--json] [--output <result.json>]
+  postplus media schema [--endpoint <endpoint-key>] [--json]
+  postplus media generate-image|generate-video <endpoint-key> --<intent/default flags> [--wait] [--json] [--output <result.json>]
+  postplus media estimate <endpoint-key> --<same flags> [--json]
+  postplus media upload --input-file <path> [--mime <type>] [--skill <skill-id>] [--json] [--output <result.json>]
+  postplus media download (--reference <postplus-media://...> | --url <https://...>) --output-file <path> [--skill <skill-id>] [--debug] [--json] [--output <result.json>]
+  postplus media poll --handle <run-id> [--wait-seconds <n>] [--poll-interval-seconds <n>] [--debug] [--json] [--output <result.json>]
+  postplus account [--json]
   postplus auth login [--no-browser]
-  postplus auth refresh [--json]
-  postplus auth revoke [--json]
-  postplus auth status [--json]
-  postplus auth validate [--json]
-  postplus auth logout [--json]
-  postplus doctor [--skill <skill-id>] [--json]
+  postplus auth refresh|revoke|status|validate|logout [--json]
   postplus workspace status|list|use <workspace-id> [--json]
-  postplus channels list|show|connect|wait|disconnect ... [--json]
-  postplus library assets|asset|brands|brand|brand-save|brand-adopt ... [--json]
-  postplus channels tools list|show|run ... [--json]
-  postplus ad-library search|formats|categories [--json]
-  postplus balance [--json]
   postplus runs list [--status <status>] [--since <iso>] [--limit <n>] [--json]
   postplus runs show <run-id> [--json]
-  postplus research schema [--route <route>] [--json]
-  postplus research report --input <result.json> [--analysis <findings.json>] --output <research.html>
-  postplus research run <route> --<semantic flags> --wait --output <result.json>
-  postplus research run --resume-from <result.json> [--wait-seconds <n>] [--poll-interval-seconds <n>] [--json]
-  postplus media schema [--endpoint <endpoint-key>] [--json]
-  postplus media <verb> <endpoint-key> --<role/intent flags> [--wait] [--output <result.json>]
-  postplus media estimate <endpoint-key> --<same flags> [--json]
-  postplus media poll --handle <run-id> [--wait-seconds <n>] [--poll-interval-seconds <n>] [--debug] [--json] [--output <result.json>]
-  postplus media-file upload --input-file <path> [--mime <type>] [--skill <skill-id>] [--json] [--output <result.json>]
-  postplus media-file download (--reference <postplus-media://...> | --url <https://...>) --output-file <path> [--skill <skill-id>] [--debug] [--json] [--output <result.json>]
-  postplus studio init|open|status   Open bundled Local Studio
   postplus skills verify [--json]
   postplus install [--current-directory]
   postplus update [--current-directory]
   postplus uninstall [--current-directory]
   postplus list [--json]
   postplus status [--skill <skill-id>] [--json]
+  postplus doctor [--skill <skill-id>] [--json]
   postplus version
   postplus help
 
@@ -154,8 +155,20 @@ async function runDoctor(options: DiagnosticCommandOptions): Promise<number> {
   if (options.json) {
     writeJson(report);
   } else if (!report.requiredOk) {
-    const failed = report.checks.find((check) => check.status === 'fail' && check.severity === 'required')!;
-    process.stderr.write(`${formatFailure(failed.failure ?? toFailureFact(new PostPlusFailure(failed.detail, { code: 'postplus_readiness_blocked', action: failed.fix }))) }\n`);
+    const failed = report.checks.find(
+      (check) => check.status === 'fail' && check.severity === 'required',
+    )!;
+    process.stderr.write(
+      `${formatFailure(
+        failed.failure ??
+          toFailureFact(
+            new PostPlusFailure(failed.detail, {
+              code: 'postplus_readiness_blocked',
+              action: failed.fix,
+            }),
+          ),
+      )}\n`,
+    );
   } else {
     process.stdout.write(`${formatDoctorReport(report)}\n`);
   }
@@ -181,8 +194,22 @@ async function runStatus(options: DiagnosticCommandOptions): Promise<number> {
   if (options.json) {
     writeJson(report);
   } else if (!report.ok) {
-    const failed = report.doctor.checks.find((check) => check.status === 'fail' && check.severity === 'required');
-    process.stderr.write(`${formatFailure(failed?.failure ?? toFailureFact(new PostPlusFailure(failed?.detail ?? 'PostPlus is not ready.', { code: 'postplus_readiness_blocked', action: failed?.fix ?? 'Run postplus status --json to identify the blocked component.' }))) }\n`);
+    const failed = report.doctor.checks.find(
+      (check) => check.status === 'fail' && check.severity === 'required',
+    );
+    process.stderr.write(
+      `${formatFailure(
+        failed?.failure ??
+          toFailureFact(
+            new PostPlusFailure(failed?.detail ?? 'PostPlus is not ready.', {
+              code: 'postplus_readiness_blocked',
+              action:
+                failed?.fix ??
+                'Run postplus status --json to identify the blocked component.',
+            }),
+          ),
+      )}\n`,
+    );
   } else {
     process.stdout.write(`${formatStatusReport(report)}\n`);
   }
@@ -209,21 +236,35 @@ async function runVersion(): Promise<number> {
 }
 
 async function runSkillUpdateCommand(rest: string[]): Promise<number> {
-  if (rest.some(isHelpArg)) return printSkillMutationHelp('update', rest.includes('--json'));
+  if (hasSubcommandHelp(rest)) {
+    return printSkillMutationHelp('update', rest.includes('--json'));
+  }
   const options = parseSkillMutationOptions(rest, 'update');
   const updatePlan = resolvePostPlusUpdatePlan();
-  const scope = updatePlan.skills && !rest.includes('--current-directory')
-    ? await resolvePostPlusSkillsScope()
-    : options.scope;
+  const scope =
+    updatePlan.skills && !rest.includes('--current-directory')
+      ? await resolvePostPlusSkillsScope()
+      : options.scope;
 
   if (updatePlan.cli) {
     const cliSelfUpdate = await runCliSelfUpdateIfOutdated({
-      continuationArgs: scope === 'current-directory' && !rest.includes('--current-directory') ? [...rest, '--current-directory'] : rest,
+      continuationArgs:
+        scope === 'current-directory' && !rest.includes('--current-directory')
+          ? [...rest, '--current-directory']
+          : rest,
       quiet: updatePlan.implicitRecovery || options.json,
     });
 
     if (cliSelfUpdate.failure) {
-      throw new PostPlusFailure(cliSelfUpdate.failure.message, cliSelfUpdate.failure, { cause: new Error(`npm installation exited with code ${cliSelfUpdate.exitCode}.`) });
+      throw new PostPlusFailure(
+        cliSelfUpdate.failure.message,
+        cliSelfUpdate.failure,
+        {
+          cause: new Error(
+            `npm installation exited with code ${cliSelfUpdate.exitCode}.`,
+          ),
+        },
+      );
     }
     if (cliSelfUpdate.updateAvailable) {
       return cliSelfUpdate.exitCode ?? 1;
@@ -233,7 +274,9 @@ async function runSkillUpdateCommand(rest: string[]): Promise<number> {
   if (!updatePlan.skills) {
     await writeCurrentCliVersionToLocalConfig();
     await clearUpdateCheckCache();
-    if (options.json) writeJson({ ok: true, command: 'update', components: ['cli'] });
+    if (options.json) {
+      writeJson({ ok: true, command: 'update', components: ['cli'] });
+    }
     return 0;
   }
 
@@ -245,7 +288,9 @@ async function runSkillUpdateCommand(rest: string[]): Promise<number> {
 }
 
 async function runSkillInstallCommand(rest: string[]): Promise<number> {
-  if (rest.some(isHelpArg)) return printSkillMutationHelp('install', rest.includes('--json'));
+  if (hasSubcommandHelp(rest)) {
+    return printSkillMutationHelp('install', rest.includes('--json'));
+  }
   const options = parseSkillMutationOptions(rest, 'install');
 
   return runPostPlusSkillUpdate(undefined, {
@@ -257,7 +302,9 @@ async function runSkillInstallCommand(rest: string[]): Promise<number> {
 }
 
 async function runSkillUninstallCommand(rest: string[]): Promise<number> {
-  if (rest.some(isHelpArg)) return printSkillMutationHelp('uninstall', rest.includes('--json'));
+  if (hasSubcommandHelp(rest)) {
+    return printSkillMutationHelp('uninstall', rest.includes('--json'));
+  }
   const options = parseSkillMutationOptions(rest, 'uninstall');
 
   return runPostPlusSkillUninstall(undefined, {
@@ -267,7 +314,9 @@ async function runSkillUninstallCommand(rest: string[]): Promise<number> {
 }
 
 async function runSkillsCommand(rest: string[]): Promise<number> {
-  if (rest[0] === 'verify' && rest.slice(1).some(isHelpArg)) return runSkillsCommand(['help']);
+  if (rest[0] === 'verify' && hasSubcommandHelp(rest.slice(1))) {
+    return runSkillsCommand(['help']);
+  }
   const [subcommand] = rest;
 
   switch (subcommand) {
@@ -284,9 +333,7 @@ async function runSkillsCommand(rest: string[]): Promise<number> {
       if (options.includes('--json')) {
         writeJson(report);
       } else {
-        process.stdout.write(
-          `${formatSkillBaselineVerifyReport(report)}\n`,
-        );
+        process.stdout.write(`${formatSkillBaselineVerifyReport(report)}\n`);
       }
 
       return report.ok ? 0 : 1;
@@ -332,8 +379,31 @@ function writeJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
-function isHelpArg(value: string): boolean {
-  return value === 'help' || value === '--help' || value === '-h';
+function isHelpFlag(value: string): boolean {
+  return value === '--help' || value === '-h';
+}
+
+function hasSubcommandHelp(args: string[]): boolean {
+  return args[0] === 'help' || args.some(isHelpFlag);
+}
+
+function hasHelpRequest(args: string[]): boolean {
+  const [command, ...rest] = args;
+  if (!command || command === 'help' || isHelpFlag(command)) return true;
+  if (rest.some(isHelpFlag)) return true;
+  if (rest[0] === 'help') return true;
+  if (rest[0] && !rest[0].startsWith('-') && rest[1] === 'help') return true;
+  if (
+    command === 'media' &&
+    rest[0] &&
+    !rest[0].startsWith('-') &&
+    rest[1] &&
+    !rest[1].startsWith('-') &&
+    rest[2] === 'help'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function parseDiagnosticOptions(args: string[]): DiagnosticCommandOptions {
@@ -375,7 +445,10 @@ function parseSkillMutationOptions(
   let scope: PostPlusSkillsInstallScope = 'global';
 
   for (const arg of args) {
-    if (arg === '--json') { json = true; continue; }
+    if (arg === '--json') {
+      json = true;
+      continue;
+    }
     if (arg === '--current-directory') {
       scope = 'current-directory';
       continue;
@@ -451,11 +524,31 @@ async function main(): Promise<void> {
       `PostPlus CLI requires Node.js ${manifest.engines.node}; found ${process.versions.node}. Upgrade Node.js before running this command.`,
     );
   const inputArgs = process.argv.slice(2);
-  const args = inputArgs[0] === 'help' && inputArgs[1] && !inputArgs[1].startsWith('-')
-    ? [...inputArgs.slice(1), '--help'] : inputArgs;
+  const args =
+    inputArgs[0] === 'help' && inputArgs[1] && !inputArgs[1].startsWith('-')
+      ? [...inputArgs.slice(1), '--help']
+      : inputArgs;
   const [command, ...rest] = args;
+
+  // Intercept retired top-level commands before config permission checks and
+  // before help bypasses so every retired invocation emits the structured error.
+  if (command && Object.hasOwn(RETIRED_COMMAND_MIGRATIONS, command)) {
+    throw new PostPlusFailure(
+      `Command \`postplus ${command}\` has been retired in PostPlus CLI v2.0.`,
+      {
+        code: 'postplus_cli_command_retired',
+        stage: command,
+        service: 'cli',
+        retryable: false,
+        action: RETIRED_COMMAND_MIGRATIONS[command]!,
+      },
+    );
+  }
+
   // Help and bundled capability discovery do not inspect or mutate account state.
-  if (command && command !== 'list' && command !== 'ad-library' && !(command === 'research' && rest[0] === 'report') && !args.some(isHelpArg)) await assertConfigFilePermissions();
+  if (command && command !== 'list' && !hasHelpRequest(args)) {
+    await assertConfigFilePermissions();
+  }
   const json = rest.includes('--json');
 
   switch (command) {
@@ -468,7 +561,10 @@ async function main(): Promise<void> {
     case '--version':
     case '-v':
     case 'version':
-      if (rest.some(isHelpArg)) { process.exitCode = printReadOnlyHelp('version', json); return; }
+      if (hasSubcommandHelp(rest)) {
+        process.exitCode = printReadOnlyHelp('version', json);
+        return;
+      }
       assertOnlyOptions(rest, [], 'version');
       process.exitCode = await runVersion();
       return;
@@ -480,47 +576,28 @@ async function main(): Promise<void> {
         printAuthHelp();
       } else if (helpTopic === 'skills') {
         await runSkillsCommand(['help']);
-      } else if (helpTopic === 'studio') {
-        await runStudioCommand(['help']);
-      } else if (helpTopic === 'channels') {
-        await runChannelsCommand(['help']);
-      } else if (helpTopic === 'library') {
-        await runLibraryCommand(['help']);
       } else {
         await printHelp();
       }
       process.exitCode = 0;
       return;
     }
-    case 'doctor':
-      if (rest.some(isHelpArg)) { process.exitCode = printDiagnosticHelp('doctor', json); return; }
-      process.exitCode = await runDoctor(parseDiagnosticOptions(rest));
+    case 'ads':
+      process.exitCode = await runAdsCommand(rest);
       return;
-    case 'workspace':
-      process.exitCode = await runWorkspaceCommand(rest);
+    case 'brand':
+      process.exitCode = await runBrandCommand(rest);
       return;
-    case 'channels':
-      process.exitCode = await runChannelsCommand(rest);
-      return;
-    case 'library':
-      process.exitCode = await runLibraryCommand(rest);
-      return;
-    case 'ad-library':
-      process.exitCode = await runAdLibraryCommand(rest);
+    case 'account':
+      process.exitCode = await runAccountCommand(rest);
       return;
     case 'balance':
-      process.exitCode = await runBalanceCommand(rest);
-      return;
-    case 'runs':
-      process.exitCode = await runRunsCommand(rest);
-      return;
-    // The bin path never passes the in-process context, so these always resolve
-    // to the numeric exit code (the `unknown` return is the hosted-lib path only).
-    case 'research':
-      process.exitCode = (await runHostedDomainCommand(
-        'research',
-        rest,
-      )) as number;
+      if (!hasSubcommandHelp(rest)) {
+        process.stderr.write(
+          'Deprecation: `postplus balance` has been replaced by `postplus account`.\n',
+        );
+      }
+      process.exitCode = await runAccountCommand(rest);
       return;
     case 'media':
       process.exitCode = (await runHostedDomainCommand(
@@ -528,15 +605,21 @@ async function main(): Promise<void> {
         rest,
       )) as number;
       return;
-    case 'media-file':
-      process.exitCode = (await runMediaFileCommand(rest)) as number;
+    case 'doctor':
+      if (hasSubcommandHelp(rest)) {
+        process.exitCode = printDiagnosticHelp('doctor', json);
+        return;
+      }
+      process.exitCode = await runDoctor(parseDiagnosticOptions(rest));
       return;
+    case 'workspace':
+      process.exitCode = await runWorkspaceCommand(rest);
+      return;
+    case 'runs':
+      process.exitCode = await runRunsCommand(rest);
       return;
     case 'skills':
       process.exitCode = await runSkillsCommand(rest);
-      return;
-    case 'studio':
-      process.exitCode = await runStudioCommand(rest);
       return;
     case 'install':
       process.exitCode = await runSkillInstallCommand(rest);
@@ -548,24 +631,44 @@ async function main(): Promise<void> {
       process.exitCode = await runSkillUninstallCommand(rest);
       return;
     case 'list':
-      if (rest.some(isHelpArg)) { process.exitCode = printReadOnlyHelp('list', json); return; }
+      if (hasSubcommandHelp(rest)) {
+        process.exitCode = printReadOnlyHelp('list', json);
+        return;
+      }
       assertOnlyOptions(rest, ['--json'], 'list');
       process.exitCode = await runList(json);
       return;
     case 'status':
-      if (rest.some(isHelpArg)) { process.exitCode = printDiagnosticHelp('status', json); return; }
+      if (hasSubcommandHelp(rest)) {
+        process.exitCode = printDiagnosticHelp('status', json);
+        return;
+      }
       process.exitCode = await runStatus(parseDiagnosticOptions(rest));
       return;
     case 'auth': {
       const [subcommand, ...authRest] = rest;
-      if (authRest.some(isHelpArg)) {
-        if (!['login', 'refresh', 'revoke', 'status', 'validate', 'logout'].includes(subcommand ?? '')) throw new Error(`Unknown command: auth ${subcommand}`);
-        printAuthHelp(); process.exitCode = 0; return;
+      if (hasSubcommandHelp(authRest)) {
+        if (
+          !['login', 'refresh', 'revoke', 'status', 'validate', 'logout'].includes(
+            subcommand ?? '',
+          )
+        ) {
+          throw new Error(`Unknown command: auth ${subcommand}`);
+        }
+        printAuthHelp();
+        process.exitCode = 0;
+        return;
       }
-      if (['refresh', 'revoke', 'status', 'validate', 'logout'].includes(subcommand ?? '')) assertOnlyOptions(authRest, ['--json'], `auth ${subcommand}`);
+      if (
+        ['refresh', 'revoke', 'status', 'validate', 'logout'].includes(
+          subcommand ?? '',
+        )
+      ) {
+        assertOnlyOptions(authRest, ['--json'], `auth ${subcommand}`);
+      }
       switch (subcommand) {
         case 'login': {
-          if (authRest.some(isHelpArg)) {
+          if (hasSubcommandHelp(authRest)) {
             printAuthHelp();
             process.exitCode = 0;
             return;
@@ -606,7 +709,11 @@ async function main(): Promise<void> {
       }
     }
     default:
-      throw new PostPlusFailure(`Unknown command: ${command}`, { code: 'postplus_unknown_command', stage: 'parse', action: 'Run postplus --help.' });
+      throw new PostPlusFailure(`Unknown command: ${command}`, {
+        code: 'postplus_unknown_command',
+        stage: 'parse',
+        action: 'Run postplus --help.',
+      });
   }
 }
 
@@ -619,12 +726,22 @@ async function runMainWithRecovery(): Promise<void> {
         originalArgs: error.recoveryArgs ?? process.argv.slice(2),
         payload: error.payload,
       });
-      if (recovery.exitCode !== 0 && (!recovery.attempted || recovery.updateExitCode !== 0)) {
-        throw new PostPlusFailure('PostPlus could not complete the required update.', {
-          code: 'postplus_client_upgrade_failed',
-          stage: 'compatibility-recovery', service: 'cli', retryable: false,
-          action: 'Stop automatic recovery and report this failure; do not run another update or resubmit the task.',
-        }, { cause: error });
+      if (
+        recovery.exitCode !== 0 &&
+        (!recovery.attempted || recovery.updateExitCode !== 0)
+      ) {
+        throw new PostPlusFailure(
+          'PostPlus could not complete the required update.',
+          {
+            code: 'postplus_client_upgrade_failed',
+            stage: 'compatibility-recovery',
+            service: 'cli',
+            retryable: false,
+            action:
+              'Stop automatic recovery and report this failure; do not run another update or resubmit the task.',
+          },
+          { cause: error },
+        );
       }
       process.exitCode = recovery.exitCode === 0 ? 0 : 1;
       return;
@@ -634,102 +751,192 @@ async function runMainWithRecovery(): Promise<void> {
   }
 }
 
-runMainWithRecovery().then(() => {
-  // Channel writes use exit 2 to mean that the provider outcome is unknown.
-  // Keep that distinct from a definite failure for Agent callers.
-  if (process.exitCode === 2 && process.argv[2] === 'channels') return;
-  if (process.exitCode && process.exitCode !== 0) process.exitCode = 1;
-}).catch((error: unknown) => {
-  if (error instanceof HostedProductRequestError && ['subscription_required', 'postplus_cli_subscription_required'].includes(error.productError.code ?? '')) {
-    if (process.argv.includes('--json')) process.stdout.write(`${JSON.stringify({ error: error.productError }, null, 2)}\n`);
-    process.stderr.write(`${error.message}\n`);
+runMainWithRecovery()
+  .then(() => {
+    if (process.exitCode && process.exitCode !== 0) process.exitCode = 1;
+  })
+  .catch((error: unknown) => {
+    if (
+      error instanceof HostedProductRequestError &&
+      ['subscription_required', 'postplus_cli_subscription_required'].includes(
+        error.productError.code ?? '',
+      )
+    ) {
+      if (process.argv.includes('--json')) {
+        process.stdout.write(
+          `${JSON.stringify({ error: error.productError }, null, 2)}\n`,
+        );
+      }
+      process.stderr.write(`${error.message}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    writeFailure(error, {
+      automaticRecovery:
+        process.env[POSTPLUS_CLIENT_RECOVERY_ATTEMPT_ENV] === '1',
+      json: process.argv.includes('--json'),
+      stage: process.argv[2] ?? 'command',
+      helpCommand: helpCommandForArgs(process.argv.slice(2)),
+    });
     process.exitCode = 1;
-    return;
-  }
-  writeFailure(error, { automaticRecovery: process.env[POSTPLUS_CLIENT_RECOVERY_ATTEMPT_ENV] === '1', json: process.argv.includes('--json'), stage: process.argv[2] ?? 'command', helpCommand: helpCommandForArgs(process.argv.slice(2)) });
-  process.exitCode = 1;
-});
+  });
 
 function printSkillMutationHelp(command: string, json: boolean): number {
   const help = {
-    purpose: command === 'install' ? 'Install and verify the skills bundled with this CLI.'
-      : command === 'update' ? 'Update PostPlus CLI and its matching skills.' : 'Remove installed PostPlus skills.',
+    purpose:
+      command === 'install'
+        ? 'Install and verify the skills bundled with this CLI.'
+        : command === 'update'
+          ? 'Update PostPlus CLI and its matching skills.'
+          : 'Remove installed PostPlus skills.',
     examples: [`postplus ${command}`, `postplus ${command} --current-directory`],
-    next: command === 'uninstall'
-      ? 'Same-name PostPlus skills are removed without backups, including local edits. Continue in the current conversation; do not use the removed Skills.'
-      : 'Same-name skills are replaced with official content without prompts or backups. Correct content is reused. Read the updated Skill and required references after a successful update. Continue the original task in this conversation.',
+    next:
+      command === 'uninstall'
+        ? 'Same-name PostPlus skills are removed without backups, including local edits. Continue in the current conversation; do not use the removed Skills.'
+        : 'Same-name skills are replaced with official content without prompts or backups. Correct content is reused. Read the updated Skill and required references after a successful update. Continue the original task in this conversation.',
     command: `postplus ${command}`,
     usage: `postplus ${command} [--current-directory] [--json]`,
-    options: { '--current-directory': 'Target this project.', '--json': 'Return machine-readable output.' },
+    options: {
+      '--current-directory': 'Target this project.',
+      '--json': 'Return machine-readable output.',
+    },
   };
   if (json) process.stdout.write(`${JSON.stringify(help)}\n`);
-  else process.stdout.write(`${help.purpose}\n\nUsage: ${help.usage}\n\nOptions:\n${Object.entries(help.options).map(([flag, detail]) => `${flag}  ${detail}`).join('\n')}\n\nExamples:\n${help.examples.join('\n')}\n\nNext: ${help.next}\n`);
+  else
+    process.stdout.write(
+      `${help.purpose}\n\nUsage: ${help.usage}\n\nOptions:\n${Object.entries(
+        help.options,
+      )
+        .map(([flag, detail]) => `${flag}  ${detail}`)
+        .join('\n')}\n\nExamples:\n${help.examples.join('\n')}\n\nNext: ${help.next}\n`,
+    );
   return 0;
 }
 
-function printDiagnosticHelp(command: 'doctor' | 'status', json: boolean): number {
+function printDiagnosticHelp(
+  command: 'doctor' | 'status',
+  json: boolean,
+): number {
   const help = {
     command: `postplus ${command}`,
-    purpose: command === 'doctor'
-      ? 'Check PostPlus readiness and identify blocking problems. Use after a setup or task readiness failure.'
-      : 'Show overall PostPlus status: readiness checks, authentication, installed skills, and available updates.',
+    purpose:
+      command === 'doctor'
+        ? 'Check PostPlus readiness and identify blocking problems. Use after a setup or task readiness failure.'
+        : 'Show overall PostPlus status: readiness checks, authentication, installed skills, and available updates.',
     usage: `postplus ${command} [--skill <skill-id>] [--json]`,
     options: {
-      '--skill <skill-id>': 'Inspect requirements relevant to a specific released skill.',
+      '--skill <skill-id>':
+        'Inspect requirements relevant to a specific released skill.',
       '--json': 'Show the complete structured report.',
       '--help, -h': 'Show help without login, checks, or network requests.',
     },
-    checks: command === 'doctor'
-      ? ['Client compatibility', 'Service configuration', 'Hosted capabilities', 'Local dependencies', 'Authentication', 'Skill catalog']
-      : ['Includes doctor checks, auth state, installed skill content, and update information'],
-    examples: [`postplus ${command}`, `postplus ${command} --skill video-transcription --json`],
-    results: command === 'doctor'
-      ? 'Blocking required checks return exit code 1. Exit code 0 does not guarantee every task-specific capability is ready.'
-      : 'Exit code 1 means a reported component needs attention; inspect --json for details.',
+    checks:
+      command === 'doctor'
+        ? [
+            'Client compatibility',
+            'Service configuration',
+            'Hosted capabilities',
+            'Local dependencies',
+            'Authentication',
+            'Skill catalog',
+          ]
+        : [
+            'Includes doctor checks, auth state, installed skill content, and update information',
+          ],
+    examples: [
+      `postplus ${command}`,
+      `postplus ${command} --skill ad-creative-search --json`,
+    ],
+    results:
+      command === 'doctor'
+        ? 'Blocking required checks return exit code 1. Exit code 0 does not guarantee every task-specific capability is ready.'
+        : 'Exit code 1 means a reported component needs attention; inspect --json for details.',
     next: 'Follow the reported action, then check again. Verify installed skill content with postplus skills verify.',
-    related: command === 'doctor'
-      ? 'postplus status includes doctor plus auth, installed skills, and update information.'
-      : 'postplus doctor focuses on readiness checks and their suggested actions.',
-    limits: 'The command may contact PostPlus services. It does not prove this agent session has loaded skills. Help itself is offline.',
+    related:
+      command === 'doctor'
+        ? 'postplus status includes doctor plus auth, installed skills, and update information.'
+        : 'postplus doctor focuses on readiness checks and their suggested actions.',
+    limits:
+      'The command may contact PostPlus services. It does not prove this agent session has loaded skills. Help itself is offline.',
   };
   if (json) process.stdout.write(`${JSON.stringify(help)}\n`);
-  else process.stdout.write(`${help.purpose}\n\nUsage:\n  ${help.usage}\n\nOptions:\n${Object.entries(help.options).map(([flag, detail]) => `  ${flag}  ${detail}`).join('\n')}\n\nChecks:\n  ${help.checks.join(', ')}\n\nExamples:\n  ${help.examples.join('\n  ')}\n\nResults:\n  ${help.results}\n\nNext:\n  ${help.next}\n  ${help.related}\n\n${help.limits}\n`);
+  else
+    process.stdout.write(
+      `${help.purpose}\n\nUsage:\n  ${help.usage}\n\nOptions:\n${Object.entries(
+        help.options,
+      )
+        .map(([flag, detail]) => `  ${flag}  ${detail}`)
+        .join('\n')}\n\nChecks:\n  ${help.checks.join(', ')}\n\nExamples:\n  ${help.examples.join('\n  ')}\n\nResults:\n  ${help.results}\n\nNext:\n  ${help.next}\n  ${help.related}\n\n${help.limits}\n`,
+    );
   return 0;
 }
 
-function assertOnlyOptions(args: string[], allowed: string[], command: string): void {
+function assertOnlyOptions(
+  args: string[],
+  allowed: string[],
+  command: string,
+): void {
   const invalid = args.find((arg) => !allowed.includes(arg));
   if (invalid) throw new Error(`Unknown option for ${command}: ${invalid}`);
 }
 
 function printReadOnlyHelp(command: 'list' | 'version', json: boolean): number {
-  const help = { command: `postplus ${command}`,
-    purpose: command === 'list' ? 'Discover what PostPlus can do, grouped by the task you want to complete.' : 'Show the installed CLI version.',
+  const help = {
+    command: `postplus ${command}`,
+    purpose:
+      command === 'list'
+        ? 'Discover what PostPlus can do, grouped by the task you want to complete.'
+        : 'Show the installed CLI version.',
     usage: `postplus ${command}${command === 'list' ? ' [--json]' : ''}`,
-    options: command === 'list' ? '--json: structured output; --help, -h: help' : '--help, -h: help',
-    examples: [`postplus ${command}`], next: command === 'list' ? 'Describe a task from the examples to your agent. Use postplus list --json for full skill details. For connected accounts and executable tools, use postplus channels list and postplus channels tools list.' : 'Use postplus status for readiness and update information.' };
-  process.stdout.write(json ? `${JSON.stringify(help)}\n` : `${help.purpose}\nUsage: ${help.usage}\nOptions: ${help.options}\nExamples: ${help.examples.join('\n')}\nNext: ${help.next}\n`);
+    options:
+      command === 'list'
+        ? '--json: structured output; --help, -h: help'
+        : '--help, -h: help',
+    examples: [`postplus ${command}`],
+    next:
+      command === 'list'
+        ? 'Describe a task from the examples to your agent. Use postplus list --json for full skill details.'
+        : 'Use postplus status for readiness and update information.',
+  };
+  process.stdout.write(
+    json
+      ? `${JSON.stringify(help)}\n`
+      : `${help.purpose}\nUsage: ${help.usage}\nOptions: ${help.options}\nExamples: ${help.examples.join('\n')}\nNext: ${help.next}\n`,
+  );
   return 0;
 }
 
 function helpCommandForArgs(args: string[]): string {
-  const [command, subcommand, target] = args[0] === 'help' ? args.slice(1) : args;
+  const [command, subcommand, target] =
+    args[0] === 'help' ? args.slice(1) : args;
   if (!command || command.startsWith('-')) return 'postplus';
   const parts = ['postplus', command];
   const children: Record<string, string[]> = {
-    auth: ['login', 'refresh', 'revoke', 'status', 'validate', 'logout'], skills: ['verify'],
-    runs: ['list', 'show'], studio: ['init', 'open', 'status'],
-    research: ['schema', 'run', 'report'], media: ['schema', 'poll', 'prepare', 'estimate', ...buildVerbTargetIndex('media').keys()],
-    'media-file': ['upload', 'download'],
+    ads: ['search', 'similar', 'show', 'taxonomy', 'stats'],
+    brand: ['preview', 'list', 'show', 'save'],
+    account: [],
+    media: [
+      'schema',
+      'poll',
+      'estimate',
+      'upload',
+      'download',
+      ...buildVerbTargetIndex('media').keys(),
+    ],
+    auth: ['login', 'refresh', 'revoke', 'status', 'validate', 'logout'],
+    workspace: ['status', 'list', 'use'],
+    runs: ['list', 'show'],
+    skills: ['verify'],
   };
   if (subcommand && children[command]?.includes(subcommand)) {
     if (/^[a-z][a-z0-9-]*$/.test(subcommand)) parts.push(subcommand);
   }
   if (target && parts.length === 3) {
-    const index = command === 'media' || command === 'research' ? buildVerbTargetIndex(command) : null;
-    const valid = command === 'research' || subcommand === 'estimate'
-      ? [...(index?.values() ?? [])].some((targets) => targets.has(target))
-      : index?.get(subcommand!)?.has(target);
+    const index = command === 'media' ? buildVerbTargetIndex('media') : null;
+    const valid =
+      subcommand === 'estimate'
+        ? [...(index?.values() ?? [])].some((targets) => targets.has(target))
+        : index?.get(subcommand!)?.has(target);
     if (valid) parts.push(target);
   }
   return parts.join(' ');

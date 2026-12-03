@@ -46,7 +46,7 @@ for (const accepted of [false, true]) {
       assert.deepEqual(body, calls[0]);
       return completed();
     };
-    await assert.rejects(runHostedDomainCommand('media', ['create', 'image-gpt-image-2-text', '--prompt', 'original private prompt', '--output', output]), /fixture disconnected/);
+    await assert.rejects(runHostedDomainCommand('media', ['generate-image', 'image-gpt-image-2-text', '--prompt', 'original private prompt', '--output', output]), /fixture disconnected/);
     const files = await readdir(path.join(root, 'media-runs'));
     const pointer = path.join(root, 'media-runs', files[0]!);
     assert.equal(await runHostedDomainCommand('media', ['poll', '--resume-from', pointer, '--wait-seconds', '0', '--output', output]), 0);
@@ -71,7 +71,7 @@ for (const failure of ['legacy', 'wrong-account', 'malformed', 'network', 'serve
     const prepared = await prepareMediaRunCheckpoint('media-generation', 'original-operation', null, undefined);
     assert.ok(prepared);
     const record = prepared.record;
-    if (failure !== 'legacy') record.generationRequest = { endpointKey: 'image-gpt-image-2-text', input: { prompt: 'original' }, skillName: 'image-batch-runner' };
+    if (failure !== 'legacy') record.generationRequest = { endpointKey: 'image-gpt-image-2-text', input: { prompt: 'original' }, skillName: 'media-generation' };
     if (failure === 'wrong-account') record.accountId = 'another-account';
     if (failure === 'malformed') (record.generationRequest as unknown as { input: unknown }).input = [];
     await writeFile(prepared.filePath, JSON.stringify(record));

@@ -148,9 +148,7 @@ export async function postHostedJson(input: {
   const isStatusRead =
     input.statusRead === true ||
     (requestBody?.operation === 'status' &&
-      ['video-analysis', 'media-generation'].includes(
-        String(requestBody.capability),
-      ));
+      requestBody.capability === 'media-generation');
   const signal = isStatusRead
     ? AbortSignal.timeout(input.timeoutMs ?? 30000)
     : undefined;
@@ -296,8 +294,7 @@ async function runHostedCommand(input: {
     payload,
     input.outputPath,
     input.json,
-    input.errorInputLabel.startsWith('media-analyze-') ||
-      input.errorInputLabel === 'media-poll-handle',
+    input.errorInputLabel === 'media-poll-handle',
   );
 
   const resumeCommand = input.asyncResume?.(payload) ?? null;

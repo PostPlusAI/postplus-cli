@@ -63,6 +63,8 @@ export const PUBLIC_SKILL_REQUIREMENT_KEYS = [
 ] as const;
 
 const PUBLIC_SKILL_CAPABILITIES = new Set([
+  'ads',
+  'brand',
   'media',
   'publishing',
   'research',

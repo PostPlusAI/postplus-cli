@@ -43,7 +43,7 @@ export class PostPlusNetworkRequestError extends Error {
       input.cause === undefined ? undefined : { cause: input.cause },
     );
     this.name = 'PostPlusNetworkRequestError';
-    this.service = /^(localhost|127\.0\.0\.1|\[::1\])(?::|$)/u.test(targetHost) ? 'local-studio' : /(?:^|\.)postplus\.(?:io|test)(?::|$)/u.test(targetHost) ? 'postplus-cloud' : 'external-http';
+    this.service = /^(localhost|127\.0\.0\.1|\[::1\])(?::|$)/u.test(targetHost) ? 'local-loopback' : /(?:^|\.)postplus\.(?:io|test)(?::|$)/u.test(targetHost) ? 'postplus-cloud' : 'external-http';
     const certificateFailure = isTlsFailure(input.cause);
     this.retryable = input.method !== 'PREFLIGHT' && !certificateFailure && !/redirect/iu.test(detail);
     this.action = input.action ?? (certificateFailure ? TLS_FAILURE_ACTION : 'Check network and proxy settings; use the task’s recovery instructions if work has already started.');

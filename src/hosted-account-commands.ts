@@ -4,21 +4,17 @@ import { sendAuthedCloudRequest } from './authed-cloud-request.js';
 import { readPostPlusCompatibilityError } from './client-compatibility.js';
 import { clearUpdateCheckCache } from './update-check.js';
 
-// Read-only PostPlus Cloud account diagnostics driven by the CLI session:
-//   postplus balance [--json]
+// Read-only PostPlus Cloud run diagnostics driven by the CLI session:
 //   postplus runs list [--status <s>] [--since <iso>] [--limit <n>] [--json]
 //   postplus runs show <run-id> [--json]
 // Every command here is a GET against a hosted read projection — it never
 // reserves credit, never writes the ledger, and never mutates a run. It is the
-// execution-before budget signal (balance) and the execution-after visibility
-// (runs list/show) that let an agent stop guessing about spend and lost handles.
+// execution-after visibility (runs list/show) that lets an agent stop guessing
+// about spend and lost handles.
 
-// These reads GATE spend decisions (an agent checks balance/runs right before
-// a 120s hosted spend POST), so they must not be flakier than the spend they
-// guard: with the 15s authed-request default, a slow-but-working network made
-// the budget signal fail before the spend it was protecting (2026-07-13
-// timeout audit). 30s keeps the fast-fail character of a read while doubling
-// the headroom; the spend ceiling stays 120s.
+// These reads GATE spend decisions, so they must not be flakier than the spend
+// they inspect. 30s keeps the fast-fail character of a read while doubling the
+// headroom; the spend ceiling stays 120s.
 const ACCOUNT_DIAGNOSTICS_REQUEST_TIMEOUT_MS = 30_000;
 
 // Shared GET envelope for the bin path: resolve fresh session auth from disk,
@@ -49,86 +45,6 @@ async function getAuthedJson(pathName: string): Promise<unknown> {
 
 function writeJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
-}
-
-// ---------------------------------------------------------------------------
-// balance
-// ---------------------------------------------------------------------------
-
-export type HostedBalanceReport = {
-  accountId: string;
-  accountType: 'personal' | 'team' | null;
-  accountName: string | null;
-  availableCredits: number;
-  reservedCredits: number;
-  subscriptionStatus: string | null;
-};
-
-export async function fetchHostedBalance(): Promise<HostedBalanceReport> {
-  const payload = await getAuthedJson('/api/postplus-cli/hosted/balance');
-  return normalizeBalanceReport(payload);
-}
-
-function normalizeBalanceReport(payload: unknown): HostedBalanceReport {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error('PostPlus Cloud returned an invalid balance response.');
-  }
-  const record = payload as Record<string, unknown>;
-  return {
-    accountId: readString(record.accountId) ?? '',
-    accountType: readAccountType(record.accountType),
-    accountName: readString(record.accountName),
-    availableCredits: readNumber(record.availableCredits) ?? 0,
-    reservedCredits: readNumber(record.reservedCredits) ?? 0,
-    subscriptionStatus: readString(record.subscriptionStatus),
-  };
-}
-
-export function formatHostedBalanceReport(report: HostedBalanceReport): string {
-  const accountLabel = report.accountName
-    ? `${report.accountName}${report.accountType ? ` (${report.accountType})` : ''}`
-    : (report.accountType ?? report.accountId);
-
-  return [
-    'PostPlus balance',
-    '',
-    `Account: ${accountLabel}`,
-    `Available credits: ${report.availableCredits}`,
-    `Reserved (in-flight): ${report.reservedCredits} credits`,
-    `Subscription: ${report.subscriptionStatus ?? 'none'}`,
-  ].join('\n');
-}
-
-export async function runBalanceCommand(args: string[]): Promise<number> {
-  if (args.some(isHelp)) {
-    process.stdout.write(`Show the selected account's available and reserved credits.
-
-Usage:
-  postplus balance [--json]
-
-Options:
-  --json      Return structured account balances.
-  --help, -h  Show help without contacting the service.
-
-Examples:
-  postplus balance
-  postplus balance --json
-
-Next:
-  Use postplus runs list to inspect recent usage. Running balance requires authentication.
-`);
-    return 0;
-  }
-  const json = assertOnlyJsonFlag(args, 'balance');
-  const report = await fetchHostedBalance();
-
-  if (json) {
-    writeJson(report);
-  } else {
-    process.stdout.write(`${formatHostedBalanceReport(report)}\n`);
-  }
-
-  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +290,7 @@ export function formatHostedRunsListReport(
   lines.push('');
 
   if (report.runs.length === 0) {
-    lines.push('No runs found. Submit a media or research run first.');
+    lines.push('No runs found. Submit a media generation run first.');
     return lines.join('\n');
   }
 
@@ -440,7 +356,7 @@ export function formatHostedRunDetailReport(report: HostedRunDetail): string {
 export async function runRunsCommand(args: string[]): Promise<number> {
   const [subcommand, ...rest] = args;
 
-  if ((subcommand === 'list' || subcommand === 'show') && rest.some(isHelp)) {
+  if ((subcommand === 'list' || subcommand === 'show') && (rest[0] === 'help' || rest.some(isHelpFlag))) {
     printRunsHelp();
     return 0;
   }
@@ -522,6 +438,10 @@ function requireOptionValue(
 
 function isHelp(value: string): boolean {
   return value === 'help' || value === '--help' || value === '-h';
+}
+
+function isHelpFlag(value: string): boolean {
+  return value === '--help' || value === '-h';
 }
 
 function readString(value: unknown): string | null {

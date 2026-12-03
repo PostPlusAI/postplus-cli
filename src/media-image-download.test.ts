@@ -27,10 +27,8 @@ test('CLI media preparation ships only audited runtime dependencies and entry fi
   ])
     assert.deepEqual(Object.keys(pkg[field] ?? {}), []);
   for (const file of [
-    'media-prepare',
     'media-image-download',
     'media-image-source',
-    'media-source-http',
   ])
     assert.ok(pkg.files.includes(`build/${file}.js`));
 });

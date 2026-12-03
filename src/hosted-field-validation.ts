@@ -7,6 +7,7 @@
 // use. The Web boundary stays the AUTHORITATIVE gate; this is pre-submit feedback so the
 // agent gets an immediate field-level error (e.g. seedance resolution "999p") instead of
 // waiting for the round-trip.
+import { PostPlusFailure } from './failure-contract.js';
 import {
   HOSTED_MEDIA_REFERENCE_URI_PREFIX,
   assertModelledFieldValuesInRange as assertModelledFieldValuesInRangeCore,
@@ -22,7 +23,7 @@ export function assertModelledFieldValuesInRange(
     endpointKey,
     fields,
     input,
-    (message) => new Error(message),
+    (message) => new PostPlusFailure(message, { code: 'postplus_invalid_arguments' }),
   );
 }
 
@@ -34,8 +35,9 @@ export function assertNoUnknownModelledFields(
   const modelled = new Set(fields.map((field) => field.name));
   const unknown = Object.keys(input).filter((key) => !modelled.has(key));
   if (unknown.length > 0) {
-    throw new Error(
+    throw new PostPlusFailure(
       `${endpointKey} input carries field(s) outside the manifest contract: ${unknown.join(', ')}.`,
+      { code: 'postplus_invalid_arguments' },
     );
   }
 }
@@ -81,9 +83,10 @@ export function assertMediaUrlFieldSchemes(
       }
       const value = entry.trim();
       if (!hasAllowedMediaUrlScheme(value)) {
-        throw new Error(
+        throw new PostPlusFailure(
           `${endpointKey} ${field.name} must be an https:// URL, a ${HOSTED_MEDIA_REFERENCE_URI_PREFIX} reference, or a data: URI; received "${formatRejectedMediaUrlValue(value)}". ` +
             `Pass an existing local file through ${field.flag ?? `the ${field.name} field`}, or use a supported remote media value.`,
+          { code: 'postplus_invalid_arguments' },
         );
       }
     }

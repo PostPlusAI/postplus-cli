@@ -84,8 +84,8 @@ test('subscription rejection is friendly in text and remains actionable in JSON'
       let out = ''; let diagnostic = '';
       process.stdout.write = ((chunk: unknown) => { out += String(chunk); return true; }) as typeof stdout;
       process.stderr.write = ((chunk: unknown) => { diagnostic += String(chunk); return true; }) as typeof stderr;
-      const exit = await dispatchHostedCommand({ json, outputPath: null, errorInputLabel: 'research', request: async () => {
-        throw new HostedProductRequestError({ code: 'postplus_cli_subscription_required', message: 'Research is included with PostPlus Plus and Pro.', layer: 'subscription', operationId: null, userMessageRule: 'subscription_action', retryable: false, userAction: { type: 'open_url', label: 'View plans', url: 'https://postplus.test/home/workspace/billing' } }, 402);
+      const exit = await dispatchHostedCommand({ json, outputPath: null, errorInputLabel: 'media', request: async () => {
+        throw new HostedProductRequestError({ code: 'postplus_cli_subscription_required', message: 'PostPlus Team is required for MCP and CLI access.', layer: 'subscription', operationId: null, userMessageRule: 'subscription_action', retryable: false, userAction: { type: 'open_url', label: 'View plans', url: 'https://postplus.test/home/workspace/billing' } }, 402);
       } }, undefined);
       assert.equal(exit, 1);
       assert.match(diagnostic, /View plans: https:\/\/postplus.test/);

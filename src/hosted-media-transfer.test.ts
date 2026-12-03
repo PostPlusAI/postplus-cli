@@ -22,10 +22,7 @@ import {
   fetchHostedRunDetail,
   formatHostedRunDetailReport,
 } from './hosted-account-commands.js';
-import {
-  runHostedDomainCommand,
-  runMediaFileCommand,
-} from './hosted-domain-commands.js';
+import { runHostedDomainCommand } from './hosted-domain-commands.js';
 import {
   createMediaFileFingerprint,
   downloadHostedMediaFile,
@@ -97,7 +94,7 @@ test('a server-verified completed upload is reused by standalone upload and esti
     estimates++;
     return Response.json({ estimateOnly: true });
   };
-  assert.equal(await runMediaFileCommand(['upload', '--input-file', file, '--output', path.join(directory, 'upload.json')]), 0);
+  assert.equal(await runHostedDomainCommand('media', ['upload', '--input-file', file, '--output', path.join(directory, 'upload.json')]), 0);
   assert.equal(await runHostedDomainCommand('media', ['estimate', 'image-gpt-image-2-edit', '--prompt', 'test', '--reference-image', file, '--output', path.join(directory, 'estimate.json')]), 0);
   assert.equal(signRequests, 2);
   assert.equal(estimates, 1);
@@ -112,7 +109,7 @@ test('a lost library receipt retries the same uploaded bytes without a second tr
     assert.equal(String(url),'https://storage.test/upload-original');puts++;for await(const _ of init!.body as NodeJS.ReadableStream){}return new Response(null);
   };
   const args=['upload','--input-file',file,'--hosted-operation-id','original-upload','--output',path.join(directory,'library-retry.json')];
-  assert.equal(await runMediaFileCommand(args),1);assert.equal(await runMediaFileCommand(args),0);
+  assert.equal(await runHostedDomainCommand('media',args),1);assert.equal(await runHostedDomainCommand('media',args),0);
   assert.equal(signs,1);assert.equal(puts,1);assert.equal(registrations,2);
 });
 
@@ -341,14 +338,14 @@ test('CLI upload prints its generated operation and resumes only that operation 
     return true;
   }) as typeof process.stderr.write;
   try {
-    await assert.rejects(runMediaFileCommand(['upload', '--input-file', file]));
+    await assert.rejects(runHostedDomainCommand('media', ['upload', '--input-file', file]));
     assert.ok(stderr.includes(operations[0]!));
     assert.match(
       stderr,
       /Resume the original upload: postplus .*--hosted-operation-id/,
     );
     assert.doesNotMatch(stderr, /private-signature/);
-    await runMediaFileCommand([
+    await runHostedDomainCommand('media', [
       'upload',
       '--input-file',
       file,
@@ -360,7 +357,7 @@ test('CLI upload prints its generated operation and resumes only that operation 
     assert.deepEqual(operations, [operations[0]]);
     assert.deepEqual(methods, ['POST', 'PATCH', 'HEAD', 'PATCH', 'PATCH']);
     assert.deepEqual(offsets, [0, 4, 8]);
-    await runMediaFileCommand([
+    await runHostedDomainCommand('media', [
       'upload',
       '--input-file',
       file,
@@ -387,7 +384,7 @@ test('CLI upload prints its generated operation and resumes only that operation 
     assert.equal(JSON.parse(record).completed.mediaReference, ref);
     await writeFile(file, 'abcdefghij');
     await assert.rejects(
-      runMediaFileCommand([
+      runHostedDomainCommand('media', [
         'upload',
         '--input-file',
         file,
@@ -422,7 +419,7 @@ test('hosted-lib upload uses current-call retries without reading or writing CLI
       headers: { 'upload-offset': '4' },
     });
   };
-  await runMediaFileCommand(['upload', '--input-file', file], {
+  await runHostedDomainCommand('media', ['upload', '--input-file', file], {
     auth: {
       apiBaseUrl: 'https://library.test',
       cliSessionToken: 'injected-token',
@@ -516,15 +513,16 @@ test('CLI reference download accepts fresh signatures but rejects another refere
     '--output',
     path.join(directory, 'result.json'),
   ];
-  await assert.rejects(runMediaFileCommand(args), /resumeAvailable=true/);
+  await assert.rejects(runHostedDomainCommand('media', args), /resumeAvailable=true/);
   await assert.rejects(
-    runMediaFileCommand(
+    runHostedDomainCommand(
+      'media',
       args.map((arg) => (arg === ref ? `${ref}.other` : arg)),
     ),
     /checkpoint/,
   );
   assert.equal(downloads, 1);
-  await runMediaFileCommand(args);
+  await runHostedDomainCommand('media', args);
   assert.equal(downloads, 2);
   assert.ok(signs >= 2);
   assert.equal(await readFile(output, 'utf8'), '0123456789');
@@ -568,8 +566,8 @@ test('runs expose only top-level stage and numeric progress while preserving unk
     Response.json({
       id: 'run',
       status: 'completed',
-      capability: 'video-analysis',
-      stage: 'analyzing',
+      capability: 'media-generation',
+      stage: 'generating',
       progress: {
         bytes: 4,
         elapsedMs: 2,
@@ -586,7 +584,7 @@ test('runs expose only top-level stage and numeric progress while preserving unk
       reservedCredits: null,
     });
   const report = await fetchHostedRunDetail('run');
-  assert.equal(report.stage, 'analyzing');
+  assert.equal(report.stage, 'generating');
   assert.deepEqual(report.progress, { bytes: 4, elapsedMs: 2 });
   assert.equal(report.finalizedCredits, null);
   assert.equal(report.reservedCredits, null);
@@ -596,7 +594,7 @@ test('runs expose only top-level stage and numeric progress while preserving unk
     userAction: 'query original task',
   });
   const output = formatHostedRunDetailReport(report);
-  assert.match(output, /stage=analyzing bytes=4 elapsedMs=2/);
+  assert.match(output, /stage=generating bytes=4 elapsedMs=2/);
   assert.match(output, /Finalized: unknown/);
   assert.doesNotMatch(
     output,
@@ -632,7 +630,7 @@ test('CLI video download follows the existing HTML bridge and probes before atom
       : new Response(video);
   };
   const output = path.join(directory, 'output.mp4');
-  await runMediaFileCommand([
+  await runHostedDomainCommand('media', [
     'download',
     '--url',
     'https://download.test/landing',
@@ -649,7 +647,7 @@ test('CLI video download follows the existing HTML bridge and probes before atom
   globalThis.fetch = async () => new Response('invalid-video');
   const invalid = path.join(directory, 'invalid.mp4');
   await assert.rejects(
-    runMediaFileCommand([
+    runHostedDomainCommand('media', [
       'download',
       '--url',
       'https://download.test/invalid',
@@ -697,7 +695,8 @@ test('hosted-lib failed download leaves no persistent recovery checkpoint', asyn
   const output = path.join(directory, 'library.bin');
   globalThis.fetch = async () => interruptedBytes(partialDownloadPath(output));
   await assert.rejects(
-    runMediaFileCommand(
+    runHostedDomainCommand(
+      'media',
       [
         'download',
         '--url',
@@ -1068,13 +1067,13 @@ test('completed CLI upload reuses by content, verifies the remote reference, and
     '--output',
     path.join(directory, 'result.json'),
   ];
-  await runMediaFileCommand(args);
-  await runMediaFileCommand(args);
+  await runHostedDomainCommand('media', args);
+  await runHostedDomainCommand('media', args);
   const sourceStat = await stat(file);
   await utimes(file, sourceStat.atime, new Date(sourceStat.mtimeMs + 5_000));
-  await runMediaFileCommand(args);
+  await runHostedDomainCommand('media', args);
   failRead = true;
-  await assert.rejects(runMediaFileCommand(args), (error: unknown) => {
+  await assert.rejects(runHostedDomainCommand('media', args), (error: unknown) => {
     assert.match(String(error), /network or timeout failure/);
     assert.doesNotMatch(String(error), /secret=private/);
     return true;
@@ -1093,12 +1092,12 @@ test('completed CLI upload reuses by content, verifies the remote reference, and
   };
   const readsBeforeMismatch = reads;
   await setLocalSession({ ...originalSession, accountId: 'wrong-account' });
-  await assert.rejects(runMediaFileCommand(args), /checkpoint does not match/);
+  await assert.rejects(runHostedDomainCommand('media', args), /checkpoint does not match/);
   await setLocalSession({ ...originalSession, apiBaseUrl: 'https://staging.test' });
-  await assert.rejects(runMediaFileCommand(args), /checkpoint does not match/);
+  await assert.rejects(runHostedDomainCommand('media', args), /checkpoint does not match/);
   await setLocalSession(originalSession);
   await writeFile(file, '5678');
-  await assert.rejects(runMediaFileCommand(args), /completed file content or size/);
+  await assert.rejects(runHostedDomainCommand('media', args), /completed file content or size/);
   assert.equal(signs, 1);
   assert.equal(puts, 1);
   assert.equal(reads, readsBeforeMismatch);
@@ -1291,7 +1290,7 @@ globalThis.fetch=async(url,init)=>{
     '--import',
     `data:text/javascript,${encodeURIComponent(stub)}`,
     'build/index.js',
-    'media-file',
+    'media',
     'upload',
     '--input-file',
     file,
@@ -1429,8 +1428,8 @@ test('complete partial altered after failed commit is rejected without fetching 
   assert.equal(await readFile(partial, 'utf8'), 'xxxx');
 });
 
-test('CLI reopens one research reference with fresh signatures and identical bytes', async () => {
-  const researchRef = 'postplus-research-media://aabbccdd-1234-4567-89ab-aabbccddeeff';
+test('CLI reopens one media reference with fresh signatures and identical bytes', async () => {
+  const mediaRef = 'postplus-media://aabbccdd-1234-4567-89ab-aabbccddeeff';
   const original = Buffer.from('verified original bytes');
   let signs = 0;
   globalThis.fetch = async (url, init) => {
@@ -1439,16 +1438,16 @@ test('CLI reopens one research reference with fresh signatures and identical byt
     if (String(url).startsWith('https://postplus.test/')) {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.operation, 'create-read-url');
-      assert.equal(request.file.mediaReference, researchRef);
+      assert.equal(request.file.mediaReference, mediaRef);
       signs++;
-      return Response.json({ output: { mediaReference: researchRef, signedUrl: `https://download.test/original?signature=${signs}` } });
+      return Response.json({ output: { mediaReference: mediaRef, signedUrl: `https://download.test/original?signature=${signs}` } });
     }
     assert.equal(String(url), `https://download.test/original?signature=${signs}`);
     return new Response(original, { headers: { 'content-length': String(original.length), etag: '"same-original"' } });
   };
   for (const reopening of [1, 2]) {
-    const output = path.join(directory, `research-${reopening}.bin`);
-    await runMediaFileCommand(['download', '--reference', researchRef, '--output-file', output, '--output', path.join(directory, `research-${reopening}.json`)]);
+    const output = path.join(directory, `media-${reopening}.bin`);
+    await runHostedDomainCommand('media', ['download', '--reference', mediaRef, '--output-file', output, '--output', path.join(directory, `media-${reopening}.json`)]);
     assert.deepEqual(await readFile(output), original);
   }
   assert.equal(signs, 2);

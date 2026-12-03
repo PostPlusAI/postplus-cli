@@ -4,13 +4,14 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, afterEach, test } from 'node:test';
-import { fetchHostedBalance, fetchHostedRunDetail, fetchHostedRunsList } from './hosted-account-commands.js';
+import { fetchHostedAccountStatus } from './account-commands.js';
+import { fetchHostedRunDetail, fetchHostedRunsList } from './hosted-account-commands.js';
 import { refreshRemoteAuthSession } from './auth-session.js';
 import { validateRemoteAuth } from './auth-validate.js';
 import { revokeRemoteAuth } from './auth-lifecycle.js';
 import { validateCliSession } from './auth-login.js';
 import { setLocalSession } from './local-state.js';
-import { formatFailure, toFailureFact } from './failure-contract.js';
+import { formatFailure, responseFailure, toFailureFact, withResponseMetadata } from './failure-contract.js';
 import { HostedProductRequestError, postHostedJson } from './hosted-command-runtime.js';
 
 let directory: string;
@@ -31,7 +32,7 @@ afterEach(async () => {
 });
 const auth = { apiBaseUrl: 'https://postplus.test', cliSessionToken: 'fixture-session' };
 const actions = [
-  () => fetchHostedBalance(),
+  () => fetchHostedAccountStatus(),
   () => fetchHostedRunDetail('run-original'),
   () => fetchHostedRunsList({ status: null, since: null, limit: null, json: true }),
   () => refreshRemoteAuthSession(),
@@ -77,7 +78,7 @@ test('account errors handle string, empty, invalid and unknown bodies while pres
     ['{"error":', 'invalid JSON'],
   ]) {
     globalThis.fetch = async () => new Response(body, { status: 502, headers: { 'x-correlation-id': 'request-body' } });
-    await assert.rejects(fetchHostedBalance, error => {
+    await assert.rejects(fetchHostedAccountStatus, error => {
       const fact = toFailureFact(error);
       assert.ok(fact.message.includes(message!), fact.message);
       assert.equal(fact.httpStatus, 502);
@@ -158,7 +159,7 @@ test('session validation retains its server-registration guidance and handles em
 
 test('account correlation from the payload is retained when the response has no header', async () => {
   globalThis.fetch = async () => Response.json({ error: { code: 'read_failed', message: 'Read failed', correlationId: 'payload-correlation' } }, { status: 503 });
-  await assert.rejects(fetchHostedBalance, error => {
+  await assert.rejects(fetchHostedAccountStatus, error => {
     assert.equal(toFailureFact(error).correlationId, 'payload-correlation');
     return true;
   });
@@ -183,4 +184,164 @@ test('interrupted hosted status body retains its known response status and corre
     assert.equal(fact.code, 'postplus_cli_cloud_transport_failed');
     return true;
   });
+});
+
+test('remote HTTP errors whose messages match CLI argument patterns never classify as postplus_invalid_arguments or suggest --help', () => {
+  const remoteCases: Array<{
+    status: number;
+    stage: string;
+    helpCommand: string;
+    body: Record<string, unknown>;
+    expectedCode: string;
+  }> = [
+    {
+      status: 500,
+      stage: 'ads-search',
+      helpCommand: 'postplus ads search',
+      body: { error: 'ads search index must be rebuilt' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      status: 502,
+      stage: 'ads-search',
+      helpCommand: 'postplus ads search',
+      body: { error: 'Duplicate option for upstream proxy' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      status: 500,
+      stage: 'brand-list',
+      helpCommand: 'postplus brand list',
+      body: { error: 'brand catalog service requires database migration' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      status: 500,
+      stage: 'account-read',
+      helpCommand: 'postplus account',
+      body: { error: 'account ledger must be reconciled before read' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      status: 503,
+      stage: 'account-read',
+      helpCommand: 'postplus runs list',
+      body: { error: 'runs query requires upstream replica' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      status: 500,
+      stage: 'ads-search',
+      helpCommand: 'postplus ads search',
+      body: { code: 'internal_server_error', error: 'ads search index must be rebuilt' },
+      expectedCode: 'internal_server_error',
+    },
+  ];
+
+  for (const entry of remoteCases) {
+    const response = Response.json(entry.body, { status: entry.status });
+    const err = responseFailure(entry.body, response, { stage: entry.stage });
+    const fact = toFailureFact(err, { stage: entry.stage, helpCommand: entry.helpCommand });
+    assert.equal(fact.code, entry.expectedCode, JSON.stringify(entry.body));
+    assert.notEqual(fact.code, 'postplus_invalid_arguments');
+    assert.equal(fact.httpStatus, entry.status);
+    assert.equal(fact.service, 'postplus-cloud');
+    assert.equal(fact.action, 'Resolve the reported problem, then retry the command.');
+    assert.doesNotMatch(fact.action, /--help/u);
+  }
+
+  // Direct toFailureFact with httpStatus (even without service: 'postplus-cloud') must not misclassify.
+  const directHttpErr = withResponseMetadata(
+    new Error('ads search index must be rebuilt'),
+    new Response('', { status: 500 }),
+  );
+  const directHttpFact = toFailureFact(directHttpErr, { stage: 'ads', helpCommand: 'postplus ads search' });
+  assert.equal(directHttpFact.code, 'postplus_cli_failed');
+  assert.equal(directHttpFact.action, 'Resolve the reported problem, then retry the command.');
+
+  // HostedProductRequestError with code and no userAction must not suggest --help.
+  const productErr = withResponseMetadata(
+    new HostedProductRequestError(
+      {
+        code: 'internal_server_error',
+        layer: 'search',
+        message: 'ads search index must be rebuilt',
+        operationId: null,
+        userMessageRule: null,
+      },
+      500,
+    ),
+    new Response('', { status: 500 }),
+  );
+  const productFact = toFailureFact(productErr, { stage: 'ads', helpCommand: 'postplus ads search' });
+  assert.equal(productFact.code, 'internal_server_error');
+  assert.equal(productFact.action, 'Resolve the reported problem, then retry the command.');
+});
+
+test('compiled CLI preserves non-argument failure code and action for remote 5xx responses matching argument regex', () => {
+  const cases: Array<{
+    args: string[];
+    status: number;
+    body: Record<string, unknown>;
+    expectedCode: string;
+  }> = [
+    {
+      args: ['ads', 'search', '--query', 'saas', '--json'],
+      status: 500,
+      body: { error: 'ads search index must be rebuilt' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      args: ['ads', 'search', '--query', 'saas', '--json'],
+      status: 502,
+      body: { error: 'Duplicate option for upstream proxy' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      args: ['brand', 'list', '--json'],
+      status: 500,
+      body: { error: 'brand catalog service requires database migration' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      args: ['account', '--json'],
+      status: 500,
+      body: { error: 'account ledger must be reconciled before read' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      args: ['runs', 'list', '--json'],
+      status: 503,
+      body: { error: 'runs query requires upstream replica' },
+      expectedCode: 'postplus_cli_failed',
+    },
+    {
+      args: ['ads', 'search', '--query', 'saas', '--json'],
+      status: 500,
+      body: { code: 'internal_server_error', error: 'ads search index must be rebuilt' },
+      expectedCode: 'internal_server_error',
+    },
+  ];
+
+  for (const testCase of cases) {
+    const stub = `globalThis.fetch = async () => Response.json(${JSON.stringify(testCase.body)}, { status: ${testCase.status} });`;
+    const result = spawnSync(
+      process.execPath,
+      ['--import', `data:text/javascript,${encodeURIComponent(stub)}`, 'build/index.js', ...testCase.args],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, HOME: directory, POSTPLUS_CONFIG_DIR: directory },
+        timeout: 15_000,
+      },
+    );
+    assert.equal(result.status, 1, `${testCase.args.join(' ')}: ${result.stderr}`);
+    assert.equal(result.stderr, '', testCase.args.join(' '));
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.ok, false, testCase.args.join(' '));
+    assert.equal(report.error.code, testCase.expectedCode, testCase.args.join(' '));
+    assert.notEqual(report.error.code, 'postplus_invalid_arguments', testCase.args.join(' '));
+    assert.equal(report.error.httpStatus, testCase.status, testCase.args.join(' '));
+    assert.equal(report.error.service, 'postplus-cloud', testCase.args.join(' '));
+    assert.equal(report.error.action, 'Resolve the reported problem, then retry the command.', testCase.args.join(' '));
+  }
 });

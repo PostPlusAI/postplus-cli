@@ -83,7 +83,7 @@ test('a real npm package update verifies Skills and continues the same task in o
       response.writeHead(status, { 'content-type': 'application/json' });
       response.end(JSON.stringify(payload));
     };
-    if (path === '/api/postplus-cli/channels') {
+    if (path === '/api/postplus-cli/hosted/account') {
       const version = request.headers['x-postplus-cli-version'] as string | undefined;
       const skills = request.headers['x-postplus-skills-release-id'] as string | undefined;
       const status = version === candidate.manifest.version && skills === manifest.releaseId ? 200 : 426;
@@ -96,7 +96,20 @@ test('a real npm package update verifies Skills and continues the same task in o
           upgrade: { cli: { required: true }, skills: { required: true }, restartAgentSession: true },
         },
       });
-      return json(200, { marker: 'original-task-completed', channels: [] });
+      return json(200, {
+        accountId: 'fixture-account',
+        accountType: 'team',
+        accountName: 'Fixture Team',
+        accountSlug: 'fixture-team',
+        subscriptionStatus: 'active',
+        subscriptionTier: 'team',
+        cliAccessGranted: true,
+        accessReason: null,
+        availableCredits: 100,
+        reservedCredits: 0,
+        upgradeUrl: null,
+        topUpUrl: null,
+      });
     }
     registryRequests.push(path);
     const archiveIndex = /^\/archives\/(\d+)\.tgz$/.exec(path)?.[1];
@@ -142,14 +155,14 @@ test('a real npm package update verifies Skills and continues the same task in o
   await writeFile(join(installed, 'package.json'), JSON.stringify({ ...metadata, version: '0.0.0' }));
   env.npm_config_cache = join(root, 'recovery-cache');
   registryRequests.length = 0;
-  const result = await run(process.execPath, [join(installed, 'build/index.js'), 'channels', 'list', '--json']);
-  assert.deepEqual(JSON.parse(result.stdout), { marker: 'original-task-completed', channels: [] });
+  const result = await run(process.execPath, [join(installed, 'build/index.js'), 'account', '--json']);
+  assert.equal(JSON.parse(result.stdout).accountId, 'fixture-account');
   assert.match(result.stderr, /Read the updated Skill/);
   assert.match(result.stderr, /continue the original task in this conversation/);
   assert.doesNotMatch(result.stderr, /Start a new agent session|npm installation finished/);
   assert.deepEqual(requests, [
-    { method: 'GET', path: '/api/postplus-cli/channels', version: '0.0.0', skills: undefined, status: 426 },
-    { method: 'GET', path: '/api/postplus-cli/channels', version: candidate.manifest.version, skills: manifest.releaseId, status: 200 },
+    { method: 'GET', path: '/api/postplus-cli/hosted/account', version: '0.0.0', skills: undefined, status: 426 },
+    { method: 'GET', path: '/api/postplus-cli/hosted/account', version: candidate.manifest.version, skills: manifest.releaseId, status: 200 },
   ]);
   assert.deepEqual(unexpected, []);
   assert.equal(registryRequests.filter((path) => path === '/archives/0.tgz').length, 1, 'one real package replacement');

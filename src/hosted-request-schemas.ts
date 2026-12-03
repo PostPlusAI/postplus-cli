@@ -1,20 +1,13 @@
-import { Buffer } from 'node:buffer';
-
 import {
   type HostedDomain,
   type ManifestField,
   type MediaGenerationBinding,
-  buildVerbTargetIndex,
   findMediaGenerationBinding,
   manifestTargetKeys,
 } from './hosted-manifest-index.js';
 
 type HostedSchemaDomain = HostedDomain;
 
-// A single field's discovery contract, projected from the generated execution
-// manifest (the SSOT). `kind` is the three-way envelope classification; the agent
-// only writes intent/default. `enumValues` / `min` / `max` / `default` are the
-// manifest's resolved-by-reference contract, never a hand-maintained mirror.
 type FieldContract = {
   name: string;
   kind: 'intent' | 'default' | 'runner-managed';
@@ -29,8 +22,6 @@ type FieldContract = {
   min?: number;
   max?: number;
   specialValues?: readonly number[];
-  // Casing-normalization hint for the enum check, projected from the manifest so the
-  // discovery surface documents the accepted casing (e.g. resolution "720P" == "720p").
   canonicalize?: 'lowercase' | 'image-resolution-tier';
   default?: string | number | boolean;
   derivedFrom?: string;
@@ -39,30 +30,16 @@ type FieldContract = {
   description?: string;
 };
 
-// A copy-pasteable example synthesized from the endpoint's own contract (required
-// fields ∪ {prompt}, each enum taking its first value). It lets an agent go
-// discover → inspect → submit in one hop without guessing the field set. The
-// `estimate` line prices the SAME request with no charge (plan B/D pairing).
 type EndpointExample = {
   command: string;
   request: Record<string, unknown>;
   estimate: string;
 };
 
-// A selectable endpoint's full field contract. The schema report carries this for
-// every modelled media-generation endpoint so the agent reads the authoritative
-// enum sets / defaults / classification instead of a single illustrative example.
 type EndpointContract = {
   endpointKey: string;
   fields: FieldContract[];
   example?: EndpointExample;
-};
-
-type ResearchRouteContract = {
-  routeKey: string;
-  fields: FieldContract[];
-  requiredAnyOf?: readonly string[];
-  example: string;
 };
 
 type HostedRequestSchemaReport = {
@@ -70,11 +47,7 @@ type HostedRequestSchemaReport = {
   domain: HostedSchemaDomain;
   command: string;
   description: string;
-  // Full enum sets of selectable targets for this domain.
-  routeKeys?: string[];
   endpointKeys?: string[];
-  modelKeys?: string[];
-  selectedRouteKey?: string;
   selectedEndpointKey?: string;
   notes: string[];
   schemas: Array<{
@@ -83,11 +56,7 @@ type HostedRequestSchemaReport = {
     required: string[];
     jsonSchema: Record<string, unknown>;
   }>;
-  // Per-endpoint field contracts (media domain), or per-target field contract for
-  // the selected endpoint. Empty for capabilities whose request body is an opaque
-  // JSON object the agent authors verbatim (research collection, video analysis).
   endpoints?: EndpointContract[];
-  routes?: ResearchRouteContract[];
 };
 
 const JSON_OBJECT_SCHEMA = {
@@ -162,11 +131,6 @@ function toEndpointContract(binding: MediaGenerationBinding): EndpointContract {
   };
 }
 
-// Synthesize a copy-pasteable example from the endpoint's own contract. The
-// example field set is `required ∪ {prompt}` (runner-managed fields excluded —
-// the CLI mints those), and every enum field takes its FIRST value. The command
-// renders in the endpoint's surface form (flags vs --request) so the agent can
-// paste and run it directly, then swap real values in.
 function synthesizeEndpointExample(
   binding: MediaGenerationBinding,
 ): EndpointExample {
@@ -239,78 +203,16 @@ function formatFlagValue(value: unknown): string {
 }
 
 export function buildHostedRequestSchemaReport(input: {
-  routeKey?: string | null;
   domain: HostedSchemaDomain;
   endpointKey?: string | null;
 }): HostedRequestSchemaReport {
-  switch (input.domain) {
-    case 'research':
-      return buildResearchSchemaReport(input.routeKey ?? null);
-    case 'media':
-      return buildMediaSchemaReport(input.endpointKey ?? null);
-  }
-}
-
-function buildResearchSchemaReport(
-  routeKey: string | null,
-): HostedRequestSchemaReport {
-  const routeTargets = buildVerbTargetIndex('research').get('run');
-  const routeKeys = [...(routeTargets?.keys() ?? [])].sort();
-
-  if (routeKey && !routeKeys.includes(routeKey)) {
-    throw new Error(
-      `Unknown research route ${routeKey}. Known routes: ${routeKeys.join(', ')}`,
-    );
-  }
-
-  const selectedKeys = routeKey ? [routeKey] : routeKeys;
-  const routes = selectedKeys.map((key): ResearchRouteContract => {
-    const resolved = routeTargets?.get(key);
-    const contract = resolved?.collection ?? resolved?.source;
-    if (!contract) {
-      throw new Error(`Research route ${key} has no semantic field contract.`);
-    }
-    const exampleFields = contract.fields.filter(
-      (field) => field.required || field.default === undefined,
-    );
-    return {
-      routeKey: key,
-      fields: contract.fields.map(toFieldContract),
-      ...(contract.requiredAnyOf
-        ? { requiredAnyOf: contract.requiredAnyOf }
-        : {}),
-      example: [
-        `postplus research run ${key}`,
-        ...exampleFields.map(formatExampleFlag),
-        '--wait --output result.json',
-      ].join(' '),
-    };
-  });
-
-  return {
-    schemaVersion: 1,
-    domain: 'research',
-    command:
-      'postplus research run <route> --<semantic flags> --wait --output <result.json>',
-    description:
-      'Manifest-driven semantic contracts for PostPlus research routes.',
-    routeKeys,
-    selectedRouteKey: routeKey ?? undefined,
-    routes,
-    notes: [
-      'Pass public search terms, URLs, account handles, scope, and limits as route-specific flags; do not create request JSON.',
-      'Use research run --resume-from <result.json> instead of launching a pending run again.',
-      'PostPlus handles execution routing, request translation, and credit safeguards.',
-    ],
-    schemas: [],
-  };
+  return buildMediaSchemaReport(input.endpointKey ?? null);
 }
 
 function buildMediaSchemaReport(
   endpointKey: string | null,
 ): HostedRequestSchemaReport {
   const endpointKeys = manifestTargetKeys('media', 'media-generation');
-  const modelKeys = manifestTargetKeys('media', 'video-analysis');
 
   if (endpointKey && !endpointKeys.includes(endpointKey)) {
     throw new Error(
@@ -318,8 +220,6 @@ function buildMediaSchemaReport(
     );
   }
 
-  // When an endpoint is selected, narrow to that one field contract; otherwise
-  // publish every modelled endpoint's field contract.
   const endpoints = endpointKey
     ? [toEndpointContract(requireMediaBinding(endpointKey))]
     : endpointKeys.map((key) => toEndpointContract(requireMediaBinding(key)));
@@ -328,24 +228,22 @@ function buildMediaSchemaReport(
     schemaVersion: 1,
     domain: 'media',
     command:
-      'postplus media <verb> <endpoint-key> --<role/intent flags> [--wait] --output <result.json>',
-    description: 'Manifest-driven contracts for hosted media commands.',
+      'postplus media generate-image|generate-video <endpoint-key> --<role/intent flags> [--wait] --output <result.json>',
+    description: 'Manifest-driven contracts for hosted media generation commands.',
     endpointKeys,
-    modelKeys,
     selectedEndpointKey: endpointKey ?? undefined,
     notes: [
       'Each media endpoint exposes only supported role and intent flags. Omit optional flags to use the published defaults.',
       'Media role flags accept a local file path directly; the CLI stages local bytes before the single hosted submit.',
-      'Video analysis accepts --video and uses the fixed full-timeline prompt owned by PostPlus.',
-      'PostPlus handles operation identity and credit safeguards before execution.',
-      'Run `postplus media <verb> <endpoint-key> --help` for a single endpoint flag/enum/default breakdown.',
+      'PostPlus handles operation identity and Top-Up credit safeguards before execution.',
+      'Run `postplus media generate-image <endpoint-key> --help` or `postplus media generate-video <endpoint-key> --help` for a single endpoint flag/enum/default breakdown.',
       'Each endpoint contract carries a copy-pasteable example (required fields ∪ prompt, enums at their first value) under example.command / example.request.',
       'Estimate PostPlus credits before submitting: example.estimate (or `postplus media estimate <endpoint-key> …`).',
     ],
     schemas: [
       {
         id: 'media-generation.request',
-        description: 'Submit an async media generation/transcription job.',
+        description: 'Submit an async image or video generation job.',
         required: ['capability', 'operation', 'endpointKey', 'input'],
         jsonSchema: {
           additionalProperties: false,
@@ -360,33 +258,6 @@ function buildMediaSchemaReport(
             operationId: OPERATION_ID_SCHEMA,
           },
           required: ['capability', 'operation', 'endpointKey', 'input'],
-          type: 'object',
-        },
-      },
-      {
-        id: 'video-analysis.analyze',
-        description: 'Run hosted video analysis from normalized intent.',
-        required: ['capability', 'operation', 'modelKey', 'input'],
-        jsonSchema: {
-          additionalProperties: false,
-          properties: {
-            capability: { const: 'video-analysis' },
-            modelKey: {
-              enum: modelKeys,
-              type: 'string',
-            },
-            operation: { const: 'analyze' },
-            operationId: OPERATION_ID_SCHEMA,
-            input: {
-              additionalProperties: false,
-              properties: {
-                video: { minLength: 1, type: 'string' },
-              },
-              required: ['video'],
-              type: 'object',
-            },
-          },
-          required: ['capability', 'operation', 'modelKey', 'input'],
           type: 'object',
         },
       },

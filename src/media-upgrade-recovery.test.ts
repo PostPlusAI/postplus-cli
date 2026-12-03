@@ -56,8 +56,8 @@ test('recovery fixture handles space paths and fails closed when its runtime is 
 
 // Real CLI processes and A's real update/replay runner; only provider HTTP and
 // the installer are mocked. No test may reach a network or real installation.
-for (const scenario of ['prepare-upload', 'analyze', 'status', 'unknown', 'corrupt', 'repeat', 'generation'] as const) {
-  test(`A+C upgrade recovery preserves media identity: ${scenario}`, async (t) => {
+for (const scenario of ['generation', 'status', 'unknown', 'corrupt', 'repeat'] as const) {
+  test(`A+C upgrade recovery preserves media generation identity: ${scenario}`, async (t) => {
     const root = await mkdtemp(path.join(tmpdir(), 'postplus-media-upgrade-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     const config = path.join(root, 'config');
@@ -75,12 +75,8 @@ for (const scenario of ['prepare-upload', 'analyze', 'status', 'unknown', 'corru
       if (oldConfig === undefined) delete process.env.POSTPLUS_CONFIG_DIR;
       else process.env.POSTPLUS_CONFIG_DIR = oldConfig;
     }
-    const video = path.join(root, 'clip.mp4');
-    await exec('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
-      '-i', 'color=c=blue:s=32x32:r=10', '-t', '0.2', '-c:v', 'libx264',
-      '-pix_fmt', 'yuv420p', '-y', video]);
     const statePath = path.join(root, 'state.json');
-    await writeFile(statePath, JSON.stringify({ operations: [], uploads: 0, accepted: 0, updates: 0, rejected: false }));
+    await writeFile(statePath, JSON.stringify({ operations: [], accepted: 0, updates: 0, rejected: false }));
     const mock = path.join(root, 'http-mock.mjs');
     await writeFile(mock, `
       import assert from 'node:assert/strict';
@@ -90,55 +86,36 @@ for (const scenario of ['prepare-upload', 'analyze', 'status', 'unknown', 'corru
       globalThis.fetch = async (url, init) => {
         const state = JSON.parse(readFileSync(filename, 'utf8'));
         const save = () => writeFileSync(filename, JSON.stringify(state));
-        if (String(url).startsWith('https://storage.googleapis.com/upload/')) {
-          const bytes = [];
-          for await (const chunk of init.body) bytes.push(Buffer.from(chunk));
-          assert.deepEqual(Buffer.concat(bytes), readFileSync(${JSON.stringify(video)}));
-          state.uploads++; save();
-          return Response.json({ name: 'postplus-video-00000000-0000-4000-8000-000000000004', bucket: 'postplus-test' });
-        }
         assert.equal(String(url), 'https://postplus.test/api/postplus-cli/hosted/capability');
         const body = JSON.parse(init.body);
-        assert.equal(body.capability, scenario === 'generation' ? 'media-generation' : 'video-analysis');
+        assert.equal(body.capability, 'media-generation');
         state.operations.push(body);
-        if (body.operation === 'prepare-upload' || body.operation === 'analyze' || body.operation === 'request') {
+        if (body.operation === 'request') {
           if (!state.operationId) state.operationId = body.operationId;
           assert.equal(body.operationId, state.operationId);
         }
-        const phase = ['unknown', 'corrupt', 'repeat', 'generation'].includes(scenario) ? 'status' : scenario;
+        const phase = ['status', 'generation', 'unknown', 'corrupt', 'repeat'].includes(scenario)
+          ? 'status'
+          : 'request';
         if (body.operation === phase && (!state.rejected || scenario === 'repeat')) {
           state.rejected = true; save();
           return Response.json({ code: 'postplus_client_upgrade_required', error: 'Update required.',
             compatibility: { upgrade: { cli: { required: true }, restartAgentSession: true } }
           }, { status: 426 });
         }
-        if (body.operation === 'prepare-upload') {
-          save(); return Response.json({ output: {
-            uploadUrl: 'https://storage.googleapis.com/upload/storage/v1/b/postplus-test/o?uploadType=resumable&upload_id=original',
-            uploadProtocol: 'gcs-resumable-v1',
-            uploadToken: 'original-token', expiresAt: Date.now() + 60000,
-          } });
-        }
         if (body.operation === 'request') {
           state.accepted++; save();
-          return Response.json({ output: { data: { id: 'original-run', status: 'accepted' } } });
-        }
-        if (body.operation === 'analyze') {
-          assert.equal(body.input.video, 'postplus-video://original-token/objects/postplus-video-00000000-0000-4000-8000-000000000004');
-          state.accepted++; save();
           if (scenario === 'unknown') throw new TypeError('Lost submit acknowledgement');
-          return Response.json({ output: { data: { id: 'original-run', status: 'accepted', stage: 'analyzing' } } });
+          return Response.json({ output: { data: { id: 'original-run', status: 'accepted' } } });
         }
         assert.equal(body.operation, 'status');
         if (body.handle) assert.equal(body.handle, 'original-run');
         else assert.equal(body.sourceOperationId, state.operationId);
-        save(); return Response.json({ output: { data: {
-          id: 'original-run', status: 'completed', stage: 'completed', markdown: '# Original report',
-        } } });
+        save();
+        return Response.json({ output: { data: { id: 'original-run', status: 'completed', stage: 'completed' } } });
       };
     `);
     const entry = path.resolve('build/index.js');
-    // The wrong installation on PATH must never receive update or task replay.
     const wrongCliMarker = path.join(root, 'wrong-cli');
     await writeFixtureCommand(bin, 'postplus', process.execPath, ['-e',
       `require('node:fs').writeFileSync(${JSON.stringify(wrongCliMarker)}, 'called'); process.exit(99)`]);
@@ -154,19 +131,15 @@ for (const scenario of ['prepare-upload', 'analyze', 'status', 'unknown', 'corru
         console.log(JSON.stringify({ok:true})); process.exit(0);
       }
     `);
-    // Only explicitly allowed tools enter the child PATH. A broken or missing
-    // fixture must never resolve to the user's installed PostPlus CLI.
-    for (const command of ['ffmpeg', 'ffprobe']) {
-      const located = await exec(process.platform === 'win32' ? 'where.exe' : 'which', [command]);
-      const executable = located.stdout.trim().split(/\r?\n/)[0]!;
-      assert.ok(path.isAbsolute(executable), `Expected an absolute ${command} path`);
-      await writeFixtureCommand(bin, command, executable, []);
-    }
-    const output = path.join(root, 'original report.md');
-    const env = { ...process.env, POSTPLUS_CONFIG_DIR: config,
+    const output = path.join(root, 'original-result.json');
+    const env = {
+      ...process.env,
+      POSTPLUS_CONFIG_DIR: config,
       POSTPLUS_API_BASE_URL: 'https://postplus.test',
-      POSTPLUS_CLIENT_RECOVERY_ATTEMPT: '', PATH: bin,
-      NODE_OPTIONS: `--import=${JSON.stringify(mock)} --import=${JSON.stringify(updateMock)}` };
+      POSTPLUS_CLIENT_RECOVERY_ATTEMPT: '',
+      PATH: bin,
+      NODE_OPTIONS: `--import=${JSON.stringify(mock)} --import=${JSON.stringify(updateMock)}`,
+    };
     const run = async (args: string[]) => {
       try {
         const result = await exec(process.execPath, ['--import', mock, entry, ...args], { env });
@@ -176,12 +149,9 @@ for (const scenario of ['prepare-upload', 'analyze', 'status', 'unknown', 'corru
         return { stdout: result.stdout, stderr: result.stderr, code: result.code };
       }
     };
-    const original = scenario === 'generation'
-      ? ['media', 'create', 'image-gpt-image-2-text', '--prompt', 'Original generation', '--wait', '--output', output, '--json']
-      : ['media', 'analyze', 'video-analysis', '--cloud', '--video', video,
-       '--output', output, '--json'];
+    const original = ['media', 'generate-image', 'image-gpt-image-2-text', '--prompt', 'Original generation', '--wait', '--output', output, '--json'];
     let result = await run(original);
-    await assert.rejects(readFile(wrongCliMarker), {code:'ENOENT'});
+    await assert.rejects(readFile(wrongCliMarker), { code: 'ENOENT' });
     const checkpointDir = path.join(config, 'media-runs');
     const files = await readdir(checkpointDir);
     assert.equal(files.length, 1, 'automatic replay must never create a second identity');
@@ -189,12 +159,12 @@ for (const scenario of ['prepare-upload', 'analyze', 'status', 'unknown', 'corru
     if (scenario === 'unknown') {
       assert.notEqual(result.code, 0);
       const checkpoint = JSON.parse(await readFile(checkpointPath, 'utf8'));
-      result = await run([...original, '--hosted-operation-id', checkpoint.operationId]);
+      result = await run(['media', 'poll', '--resume-from', checkpointPath, '--wait-seconds', '0', '--output', output, '--json']);
+      assert.equal(checkpoint.operationId, JSON.parse(await readFile(statePath, 'utf8')).operationId);
     }
     const state = JSON.parse(await readFile(statePath, 'utf8'));
     assert.equal(state.updates, 1);
-    assert.equal(state.uploads, scenario === 'generation' ? 0 : 1);
-    assert.equal(state.accepted, 1, 'one accepted analysis across update/recovery');
+    assert.equal(state.accepted, 1, 'one accepted generation across update/recovery');
     assert.equal((await readdir(checkpointDir)).length, 1);
     if (scenario === 'corrupt' || scenario === 'repeat') {
       assert.equal(result.code, 1, result.stderr);
@@ -209,22 +179,12 @@ for (const scenario of ['prepare-upload', 'analyze', 'status', 'unknown', 'corru
       }
     } else {
       assert.equal(result.code, 0, result.stderr);
-      if (scenario === 'generation') {
-        assert.equal(JSON.parse(result.stdout).output.data.id, 'original-run');
-        assert.equal(JSON.parse(await readFile(output, 'utf8')).output.data.status, 'completed');
-      } else {
-        assert.equal(JSON.parse(result.stdout), '# Original report');
-        assert.equal(JSON.parse(await readFile(output, 'utf8')), '# Original report');
-      }
+      assert.equal(JSON.parse(result.stdout).output.data.id, 'original-run');
+      assert.equal(JSON.parse(await readFile(output, 'utf8')).output.data.status, 'completed');
       const checkpoint = JSON.parse(await readFile(checkpointPath, 'utf8'));
       assert.equal(checkpoint.operationId, state.operationId);
-      if (scenario === 'generation') assert.equal(checkpoint.handle, 'original-run');
-      else {
-        assert.equal(checkpoint.videoTransfer.uploadToken, 'original-token');
-        assert.equal(checkpoint.videoTransfer.fileName, 'objects/postplus-video-00000000-0000-4000-8000-000000000004');
-        assert.equal(checkpoint.videoRequest.prompt, undefined);
-      }
+      assert.equal(checkpoint.handle, 'original-run');
     }
-    t.diagnostic(`exit=${result.code}; updates=${state.updates}; uploads=${state.uploads}; accepted=${state.accepted}; operations=${state.operations.map((o: { operation: string }) => o.operation).join(',')}`);
+    t.diagnostic(`exit=${result.code}; updates=${state.updates}; accepted=${state.accepted}; operations=${state.operations.map((o: { operation: string }) => o.operation).join(',')}`);
   });
 }

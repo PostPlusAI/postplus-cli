@@ -1,8 +1,6 @@
 # PostPlus
 
-Describe the marketing result you want. Your agent selects the specific skill,
-uses the evidence and inputs you provide, and returns a usable result.
-You do not need to learn skill names or read a shared rulebook first.
+Describe the ad research, brand context, or creative generation result you want. Your agent selects the specific skill, uses the evidence and inputs you provide, and returns a usable result. You do not need to learn skill names or read a shared rulebook first.
 
 ## Install and start
 
@@ -21,7 +19,7 @@ Correct installations are reused; do not run a separate skills installer.
 Use `postplus install --current-directory` for a project-only installation.
 
 Ask your agent for a concrete result, with relevant links or files and the
-output you want. For example: “Transcribe this video and give me subtitles.”
+output you want. For example: “Find active skincare video ads running 30+ days with a question hook, then generate three image variants.”
 Explore current capabilities and examples with `postplus list`; use
 `postplus install --help` for installation options. The CLI derives available
 skills from its bundled catalog, so this page does not maintain another list.
@@ -31,58 +29,19 @@ your original task rather than repeating this introduction.
 
 Cloud tasks require a connected account. Run `postplus auth login` when the CLI
 requests it, and approve the real browser connection yourself. Never share
-credentials with the agent. Requested work uses existing PostPlus credits within your authorization.
-Estimate-only requests do not execute. Publishing, replacing business content,
-new subscriptions and external advertising spend require applicable authorization.
+credentials with the agent. Requested image and video generation uses your Top-Up PostPlus credits within your authorization.
+Estimate-only requests do not execute.
 
-## Connect a marketing channel
+## Core v2.0 commands
 
-Ask for the outcome you need: review Google or Meta ad performance, prepare a
-Facebook Page post, or adapt a video for Instagram and TikTok. Your agent uses
-the relevant skill, discovers the available tools, and checks their inputs and
-your account permissions before executing.
-
-Connect and manage accounts in Web **Integrations** or through the CLI:
-
-```bash
-postplus channels list
-postplus channels connect google-ads
-postplus channels tools list --toolkit googleads
-postplus channels tools show GOOGLEADS_LIST_ACCESSIBLE_CUSTOMERS
-```
-
-`postplus list` describes the tasks your agent can help with. `channels list`
-shows channels and your connections; `channels tools list` searches executable
-tools. Use `channels tools show` for the selected tool's inputs and availability.
-A listed tool does not prove that your account has the platform permissions to
-use it. Complete any browser authorization yourself; the agent checks connection
-status before continuing your original task.
-
-Channel connections belong to your personal account and can be reused across
-workspaces. Connecting or executing channel tools requires eligible subscription
-access on your own PostPlus account; a teammate's subscription does not cover
-you. Disconnecting a connection affects every workspace that uses it.
-
-For publishing or account changes, approve the exact destination and final
-content or change. If the result is unknown, the agent checks the original
-operation instead of sending a duplicate. Channel access is covered by your
-eligible subscription; research and media generation can have separate charges.
+- **Ads search & analytics**: `postplus ads search`, `postplus ads similar`, `postplus ads show`, `postplus ads taxonomy`, `postplus ads stats`
+- **Brand Kit context**: `postplus brand preview`, `postplus brand list`, `postplus brand show`, `postplus brand save`
+- **Media generation & files**: `postplus media generate-image`, `postplus media generate-video`, `postplus media estimate`, `postplus media upload`, `postplus media download`, `postplus media poll`, `postplus media schema`
+- **Account & runs**: `postplus account`, `postplus workspace`, `postplus runs list`, `postplus runs show`
 
 ## Saved results
 
-Research and generated media use the same saved-file backend as the chat connector.
-`--wait` waits for saving as well as the final charge. An interrupted save resumes
-on the original run without another collection or generation. Explicitly reopening
-a completed research checkpoint with `--resume-from` reads the original run and
-can save its still-available legacy media; it never submits the collection again.
-Permanent source
-failures are reported instead of waiting forever.
-
-Research HTML exports include a **Saved media** section. Those links reopen the
-owned files through your configured PostPlus site after sign-in, even when an
-original source preview has expired. Offline HTML previews themselves cannot
-renew private playback access. Keep the original result JSON and its saved
-`postplus-media://` references to retrieve the same files with the CLI.
+Generated images and videos use the saved-file backend. `--wait` waits for saving as well as final settlement. An interrupted operation resumes on the original run handle or checkpoint without submitting duplicate work. Keep `postplus-media://` references to retrieve owned artifacts with `postplus media download`.
 
 ## Maintenance
 
@@ -115,19 +74,13 @@ No disk check proves a running agent has loaded newly installed instructions.
 ## Product direction
 
 <!-- BEGIN POSTPLUS PRODUCT BRIEF -->
-PostPlus helps your AI agent handle marketing work, from market research and content creation to social publishing and advertising management.
+PostPlus helps your AI agent research high-performing ads, analyze creative patterns, manage shared team Brand Kits, and generate images and Seedance 2.5 videos.
 
-Research markets and audiences: explore popular content, competitors, and audience interests on TikTok, Instagram, Facebook, and YouTube to find the right marketing direction.
+Search and analyze Meta Ad Library creatives: run hybrid visual and 145-field taxonomy search (`postplus ads search`), find visually similar ads (`postplus ads similar`), inspect full creative and landing-page details (`postplus ads show`), and aggregate category/brand trends and Winner Lift (`postplus ads stats`).
 
-Create marketing content: write social posts and ad copy, and generate images and video for different platforms.
+Maintain shared team Brand Kits: preview official websites (`postplus brand preview`), browse workspace brands (`postplus brand list`, `postplus brand show`), and save revision-checked updates (`postplus brand save`).
 
-Connect social accounts: connect Instagram, Facebook, YouTube, and TikTok accounts to prepare content and, after your approval, carry out supported publishing, scheduling, or engagement actions.
-
-Connect advertising accounts: connect Meta Ads, Google Ads, and other supported ad platforms to plan campaigns, analyze performance, and carry out supported campaign launches and adjustments after your approval.
-
-Explore 28 advertising strategy templates for performance monitoring, budget adjustments, stop loss, and creative testing at https://postplus.io/ad-strategy. Choose a strategy and copy its prompt to your agent to adapt it to your goals and account.
-
-Tell your agent what you want to promote and who you want to reach, and it will help you choose where to start. Available actions depend on platform support and account permissions. TikTok account connections are currently available only to invited test users.
+Generate creative assets: produce images across supported image models (`postplus media generate-image`) and Seedance 2.5 videos (`postplus media generate-video`) using your Top-Up credit balance (`postplus account`).
 <!-- END POSTPLUS PRODUCT BRIEF -->
 
 ## License

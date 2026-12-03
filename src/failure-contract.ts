@@ -118,13 +118,22 @@ export function toFailureFact(
   };
   const originalMessage =
     error instanceof Error ? error.message : string(source.message);
+  const isLocalCliError =
+    typeof source.httpStatus !== "number" &&
+    context.service !== "postplus-cloud" &&
+    string(source.service) !== "postplus-cloud";
   const invalidArguments =
-    /^(?:Unknown (?:option|command|media endpoint|research route|media verb|[a-z-]+ target)|Missing (?:value for|required option)|Unexpected positional argument|--[a-z][a-z0-9-]* (?:must|requires)|(?:postplus )?(?:auth|quote|runs|skills|media|research|studio)[^\n]* requires)/u.test(
+    !string(source.code) &&
+    isLocalCliError &&
+    /^(?:Unknown (?:option|command|media (?:endpoint|estimate endpoint|verb)|[a-z-]+ target)|Missing (?:value for|required option)|Unexpected positional argument|Duplicate (?:option|archive ID|winner-lift option) for |--[a-z][a-z0-9-]*(?: and --[a-z][a-z0-9-]*)* (?:must|requires?|accepts at most|cannot be combined)|(?:postplus )?(?:ads|brand|account|auth|quote|runs|skills|media)[^\n]* (?:requires|must)|(?:image|video)-[a-z0-9-]+ [a-z0-9_]+ (?:must|requires|exceeds|is ))/u.test(
       originalMessage ?? "",
     );
   const code =
     string(source.code) ??
     (invalidArguments ? "postplus_invalid_arguments" : "postplus_cli_failed");
+  const isInvalidArgumentsAction =
+    invalidArguments ||
+    (code === "postplus_invalid_arguments" && isLocalCliError);
   const transport = code === "postplus_cli_cloud_transport_failed";
   const upgrade = code === "postplus_client_upgrade_required";
   const releasing = code === "postplus_cli_cloud_release_in_progress";
@@ -170,8 +179,8 @@ export function toFailureFact(
         ? source.retryable
         : transport || releasing,
     message: sanitizeFailureText(
-      invalidArguments
-        ? originalMessage!.split("\n")[0]!
+      isInvalidArgumentsAction && originalMessage
+        ? originalMessage.split("\n")[0]!
         : mediaTransfer
           ? `PostPlus media transfer stopped (${code}).`
           : transport
@@ -188,7 +197,7 @@ export function toFailureFact(
     action: sanitizeFailureText(
       string(source.action) ??
         string(source.userAction) ??
-        (invalidArguments
+        (isInvalidArgumentsAction
           ? `Run ${context.helpCommand ?? `postplus ${context.stage ?? ""}`.trim()} --help.`
           : upgrade
             ? "Run postplus update."
@@ -306,7 +315,10 @@ export function responseFailure(
   const message = context.messageOverride ?? string(nested.message) ?? string(nested.error) ?? string(outer.error) ??
     string(outer.message) ?? (typeof payload === 'string' ? payload : undefined) ??
     context.message ?? 'PostPlus Cloud request failed (no recognized error details).';
-  const fact = toFailureFact({ ...source, message }, { ...context, service: context.service ?? 'postplus-cloud' });
+  const fact = toFailureFact(
+    { ...source, message, httpStatus: response.status },
+    { ...context, service: context.service ?? 'postplus-cloud' },
+  );
   const error = Object.assign(new Error(fact.message), fact);
   return withResponseMetadata(error, response);
 }

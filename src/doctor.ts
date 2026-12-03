@@ -669,7 +669,7 @@ function publicCapabilityMatchesIdentifier(
     ].includes(family);
   }
   if (capability === 'media') {
-    return ['media-file', 'media-generation', 'video-analysis'].includes(family);
+    return ['media-file', 'media-generation'].includes(family);
   }
   return false;
 }

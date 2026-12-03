@@ -65,5 +65,21 @@ test('full discovery lists every catalog member once; summary keeps only group e
   assert.equal(groupLines.at(-1), `- ${catalog.categories!.workspace!.title}`);
   assert.ok(summary.split('\n').filter(line => line.startsWith('  Try:')).length <= 6);
   const firstOnly = { ...catalog, skills: catalog.skills.filter((skill, index, all) => all.findIndex(candidate => candidate.category === skill.category) === index) };
-  assert.notEqual(formatSkillDiscovery(firstOnly), full, 'A category representative cannot stand in for the full list');
+  const multiInCategory = {
+    ...firstOnly,
+    skills: [
+      ...firstOnly.skills,
+      {
+        ...firstOnly.skills[0]!,
+        name: 'extra-in-category',
+        skillId: 'extra-in-category',
+        description: 'Second skill in the same category.',
+      },
+    ],
+  };
+  assert.notEqual(
+    formatSkillDiscovery(firstOnly),
+    formatSkillDiscovery(multiInCategory),
+    'A category representative cannot stand in for the full list',
+  );
 });

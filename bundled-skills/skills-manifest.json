@@ -3,139 +3,24 @@
   "releaseId": "skills-2026-11-27.1",
   "skills": [
     {
-      "name": "ads",
-      "path": "skills/60-ads/ads/SKILL.md",
-      "contentHash": "f598a10f9491b4f977ec8e53f8b7f3c009a4b19360cbf2cd08d1f373d4b419cd"
+      "name": "ad-creative-search",
+      "path": "skills/20-research/ad-creative-search/SKILL.md",
+      "contentHash": "4592eb7d5ea67ace2cfeb12e7b8d752685aee192bef82cd7210d933a3e16a170"
     },
     {
-      "name": "audio-transcription",
-      "path": "skills/40-creative/audio-transcription/SKILL.md",
-      "contentHash": "e299ca80baa5b77147dee66de7c91b06c7714f3966637a461fadadc4feff9527"
+      "name": "ad-pattern-analyst",
+      "path": "skills/20-research/ad-pattern-analyst/SKILL.md",
+      "contentHash": "ac972fa87e929b9407636776b72daf19a4c668000fdb62a3620afc8ab2f2fc2d"
     },
     {
-      "name": "before-after-ad",
-      "path": "skills/40-creative/before-after-ad/SKILL.md",
-      "contentHash": "254c4947bed67523a2beb8990a71508bf6c44a35c94f58e57b23d719498b5bc8"
+      "name": "brand-context",
+      "path": "skills/00-shared/brand-context/SKILL.md",
+      "contentHash": "e29be92f5bc8040531b1732e1dc58da323396b784de4bf426c3927c9b7782667"
     },
     {
-      "name": "benchmark-to-brief",
-      "path": "skills/40-creative/benchmark-to-brief/SKILL.md",
-      "contentHash": "bfa8a0e99d89eb734f415e4bf276c4f34888d4b2bc36d377f60d8dd728d18057"
-    },
-    {
-      "name": "channel-messaging",
-      "path": "skills/50-publishing/channel-messaging/SKILL.md",
-      "contentHash": "dc040584cdba8917cb08ef7af5db2caa0f585afa93ebfa313e83c1738ff291ab"
-    },
-    {
-      "name": "educational-ad",
-      "path": "skills/40-creative/educational-ad/SKILL.md",
-      "contentHash": "0dba2e30ce9aa23d02b3592eb14775f00c9ed61342de8eb8149d9510a9d031f3"
-    },
-    {
-      "name": "facebook-research",
-      "path": "skills/20-research/facebook-research/SKILL.md",
-      "contentHash": "79b805bd7b3456625c79a292fca31538422fd3c75b6535005c68d35aa735633b"
-    },
-    {
-      "name": "google-trends-research",
-      "path": "skills/20-research/google-trends-research/SKILL.md",
-      "contentHash": "6a8b9f0e5afde9b8f3b1f502c99595bea095ca1663185bf8f791432b8b38b87c"
-    },
-    {
-      "name": "image-batch-runner",
-      "path": "skills/40-creative/image-batch-runner/SKILL.md",
-      "contentHash": "62ffd0bf374a6e78e2864ed321d182d1b90c742b09739f7ee1ada76eacf2d69e"
-    },
-    {
-      "name": "image-generation",
-      "path": "skills/10-routing/image-generation/SKILL.md",
-      "contentHash": "d325ba584c75e81e5a104f954f61c7fca038b88b68df38d34618938866aba521"
-    },
-    {
-      "name": "instagram-research",
-      "path": "skills/20-research/instagram-research/SKILL.md",
-      "contentHash": "2bc9d511c40c2a91871e06dbc72bff3a5246eafbd7c9a3ba7f803dabb36edff1"
-    },
-    {
-      "name": "lifestyle-ad",
-      "path": "skills/40-creative/lifestyle-ad/SKILL.md",
-      "contentHash": "5ecc9f39c6cab3361dade3702feeb82a5727e0cbd516203911aa96c3dded3d15"
-    },
-    {
-      "name": "measurement",
-      "path": "skills/30-measurement/measurement/SKILL.md",
-      "contentHash": "94611da1f3d25466c635034f07e04f05af4a8879e2f5ef7813ac9a3ec30528fe"
-    },
-    {
-      "name": "media-analysis",
-      "path": "skills/40-creative/media-analysis/SKILL.md",
-      "contentHash": "5f73c60ece4c0a16c49f5df2d284f173badda6fa4e0f8bc6cb8799d65e920272"
-    },
-    {
-      "name": "pinterest-search",
-      "path": "skills/20-research/pinterest-search/SKILL.md",
-      "contentHash": "09f42c5ecb8226e34b35ebb676ca73873c1f84101160257e0e04fe3778b89656"
-    },
-    {
-      "name": "postplus-workspace",
-      "path": "skills/00-shared/postplus-workspace/SKILL.md",
-      "contentHash": "312d5970d5e9e198c5316c18b43ad256885ef395c46acb6c7ce46d07677a7535"
-    },
-    {
-      "name": "reddit-search",
-      "path": "skills/20-research/reddit-search/SKILL.md",
-      "contentHash": "b273277575930e02ddc1a28a211104cff9ef718799d18a3f1a23e2d2a41e8e42"
-    },
-    {
-      "name": "reference-decode",
-      "path": "skills/10-routing/reference-decode/SKILL.md",
-      "contentHash": "97158e7edac2bf0b77cd7e4304f520aeaedb7c7e9ac642509c93279008268b67"
-    },
-    {
-      "name": "seo-geo",
-      "path": "skills/30-measurement/seo-geo/SKILL.md",
-      "contentHash": "ef41a600623f1fdaca5830527a45670caac3222427ab2e489e7e1c24dcca11f5"
-    },
-    {
-      "name": "social",
-      "path": "skills/50-publishing/social/SKILL.md",
-      "contentHash": "d01d0a7f9e736a9d5438ca77c1a3d45515207d3d87c1481ce9d9d7231a470352"
-    },
-    {
-      "name": "street-interview",
-      "path": "skills/40-creative/street-interview/SKILL.md",
-      "contentHash": "f1a23e2c12d4f1c000cbd415c7c9242e1b9a20e00b079d510d94a5280c3fa6f7"
-    },
-    {
-      "name": "tiktok-research",
-      "path": "skills/20-research/tiktok-research/SKILL.md",
-      "contentHash": "9f050076a881af4463169db0ed19e200eb8475b3fc7a26325aecb06a752ae7ef"
-    },
-    {
-      "name": "ugc-ad",
-      "path": "skills/40-creative/ugc-ad/SKILL.md",
-      "contentHash": "b61de71571e8dac704afdcd0190deeb888f734c7389259c227d77f3cfcb19c6f"
-    },
-    {
-      "name": "video-batch-runner",
-      "path": "skills/40-creative/video-batch-runner/SKILL.md",
-      "contentHash": "7eae44236f876fbc537e0afd2e12ac22fa8df63eec910c2008eda2e94209088a"
-    },
-    {
-      "name": "video-transcription",
-      "path": "skills/40-creative/video-transcription/SKILL.md",
-      "contentHash": "dd5e4989016184e93606c8bbf79fb2cd6cc9bb2cf27fce6c408e292832f28fbc"
-    },
-    {
-      "name": "x-research",
-      "path": "skills/20-research/x-research/SKILL.md",
-      "contentHash": "27fe547d20bbe5b643909d221cf58bc39b7222671dbfd1d2e96e4c8d6d9add81"
-    },
-    {
-      "name": "youtube-research",
-      "path": "skills/20-research/youtube-research/SKILL.md",
-      "contentHash": "55843a9be003a1ed02e92ddf8b84fb9e1605e4d095cffefd9757145651694291"
+      "name": "media-generation",
+      "path": "skills/40-creative/media-generation/SKILL.md",
+      "contentHash": "21a91dd6be5ecba1ceba6955d5864cdbd2942d4fe75589a12b830b7eb7dd3d50"
     }
   ]
 }

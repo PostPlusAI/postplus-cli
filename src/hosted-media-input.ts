@@ -158,7 +158,7 @@ export async function resolveManifestMediaInputs(input: {
           // Another CLI process may have finished while this one waited.
           const current = (await readMediaCache()).entries[cacheKey];
           if (current && current.expiresAt > Date.now() && current.mediaReference.startsWith('postplus-media://')) return current.mediaReference;
-          const reference = await stage({ field, file: local, operationId: `postplus-cli:media-file:stage:${cacheKey}` });
+          const reference = await stage({ field, file: local, operationId: `postplus-cli:media:stage:${cacheKey}` });
           if (!reference.startsWith('postplus-media://')) throw new Error(`Hosted media staging for ${field.name} did not return a persistent PostPlus media reference.`);
           // Merge each completed edge under its own brief cache-write lock.
           await withLocalStateLock('media-cache', async () => {

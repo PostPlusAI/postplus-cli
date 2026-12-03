@@ -48,21 +48,20 @@ import {
 } from './client-compatibility.js';
 import { formatDoctorReport, generateDoctorReport } from './doctor.js';
 import {
+  fetchHostedAccountStatus,
+  formatHostedAccountReport,
+  runAccountCommand,
+} from './account-commands.js';
+import {
   buildRunsListPath,
-  fetchHostedBalance,
   fetchHostedRunDetail,
   fetchHostedRunsList,
-  formatHostedBalanceReport,
   formatHostedRunDetailReport,
   formatHostedRunsListReport,
   parseRunsListOptions,
-  runBalanceCommand,
   runRunsCommand,
 } from './hosted-account-commands.js';
-import {
-  runHostedDomainCommand,
-  runMediaFileCommand,
-} from './hosted-domain-commands.js';
+import { runHostedDomainCommand } from './hosted-domain-commands.js';
 import { runHostedRequest } from './hosted-lib.js';
 import { HostedMediaTransferError, createMediaFileFingerprint, uploadHostedMediaFile } from './hosted-media-transfer.js';
 import { buildHostedRequestSchemaReport } from './hosted-request-schemas.js';
@@ -97,7 +96,6 @@ import {
   formatStatusReport,
   generateStatusReportWithDependencies,
 } from './status.js';
-import { resolveStudioRoot } from './studio.js';
 import {
   POSTPLUS_CLIENT_RECOVERY_ATTEMPT_ENV,
   POSTPLUS_CLIENT_RECOVERY_COMPONENTS_ENV,
@@ -195,11 +193,11 @@ function createVideoAnalysisCatalogResponse(): Response {
       source: 'PostPlusAI/postplus-skills',
       skills: [
         {
-          name: 'media-analysis',
-          path: 'skills/media-analysis/SKILL.md',
+          name: 'media-generation',
+          path: 'skills/media-generation/SKILL.md',
           requirements: {
+            endpointKeys: ['image-gpt-image-2-text'],
             capabilities: ['media'],
-            modelKeys: ['video-analysis'],
             localDependencies: [],
           },
           status: 'released',
@@ -264,9 +262,9 @@ function createMediaReadinessResponse(): Response {
           required: true,
         },
         {
-          id: 'video-analysis:video-analysis',
-          label: 'Video analysis: video-analysis',
-          modelKey: 'video-analysis',
+          id: 'media-generation:image-gpt-image-2-text',
+          label: 'Media generation: image-gpt-image-2-text',
+          endpointKey: 'image-gpt-image-2-text',
           ok: true,
           required: true,
         },
@@ -1741,13 +1739,13 @@ describe('doctor and status', () => {
     };
 
     try {
-      const report = await generateDoctorReport({ skillId: 'media-analysis' });
+      const report = await generateDoctorReport({ skillId: 'media-generation' });
       const formatted = formatDoctorReport(report);
 
-      assert.equal(report.skillId, 'media-analysis');
+      assert.equal(report.skillId, 'media-generation');
       assert.equal(report.ok, true);
       assert.equal(report.requiredOk, true);
-      assert.match(formatted, /Hosted capabilities for media-analysis/);
+      assert.match(formatted, /Hosted capabilities for media-generation/);
       assert.doesNotMatch(formatted, /Media generation: image-bad/);
     } finally {
       globalThis.fetch = originalFetch;
@@ -3601,10 +3599,10 @@ describe('update checks', () => {
     const output: string[] = [];
     const originalArgs = [
       'media',
-      'analyze',
-      'video-analysis', '--cloud',
-      '--video',
-      './demo.mov',
+      'generate-video',
+      'video-seedance-2-5-text',
+      '--prompt',
+      'demo clip',
     ];
 
     const result = await runPostPlusClientUpgradeRecovery(
@@ -3695,7 +3693,7 @@ describe('update checks', () => {
     const errors: string[] = [];
     const result = await runPostPlusClientUpgradeRecovery(
       {
-        originalArgs: ['media', 'create', 'voice-design', '--text', 'hello', '--voice-description', 'warm'],
+        originalArgs: ['media', 'generate-image', 'image-gpt-image-2-text', '--prompt', 'hello'],
         payload: {
           code: 'postplus_client_upgrade_required',
           compatibility: {
@@ -3720,7 +3718,7 @@ describe('update checks', () => {
     assert.equal(calls[0]?.[0], process.execPath);
     assert.deepEqual(calls.map(call=>call.slice(4)), [
       ['update', '--json'],
-      ['media', 'create', 'voice-design', '--text', 'hello', '--voice-description', 'warm'],
+      ['media', 'generate-image', 'image-gpt-image-2-text', '--prompt', 'hello'],
     ]);
     assert.deepEqual(result, {
       attempted: true,
@@ -5719,27 +5717,15 @@ describe('hosted domain commands', () => {
     ]);
     assert.match(
       topLevelHelp,
-      /postplus media-file download .* \[--json\] \[--output <result\.json>\]/u,
+      /postplus media download .* \[--json\] \[--output <result\.json>\]/u,
     );
     assert.match(
       topLevelHelp,
-      /postplus media-file upload .* \[--json\] \[--output <result\.json>\]/u,
+      /postplus media upload .* \[--json\] \[--output <result\.json>\]/u,
     );
     assert.doesNotMatch(
       topLevelHelp,
-      /storage-only|storageReference|WaveSpeed|asset:\/\//u,
-    );
-
-    const { stdout: researchHelp } = await execFileAsync(process.execPath, [
-      'build/index.js',
-      'research',
-      'help',
-    ]);
-    assert.match(researchHelp, /postplus research run <route>/u);
-    assert.match(researchHelp, /postplus research schema/u);
-    assert.doesNotMatch(
-      researchHelp,
-      /research (collect|scrape)|--request|max-charge-usd/u,
+      /storage-only|storageReference|WaveSpeed|asset:\/\/|\bpostplus (research|channels|studio|ad-library|library|media-file)\b/u,
     );
 
     const { stdout: mediaHelp } = await execFileAsync(process.execPath, [
@@ -5747,29 +5733,21 @@ describe('hosted domain commands', () => {
     ]);
     assert.match(mediaHelp, /postplus media schema/u);
     assert.match(mediaHelp, /--endpoint <endpoint-key>/u);
-    assert.match(mediaHelp, /postplus media create <endpoint-key>/u);
+    assert.match(mediaHelp, /postplus media generate-image <endpoint-key>/u);
+    assert.match(mediaHelp, /postplus media generate-video <endpoint-key>/u);
   });
 
-  it('renders media-file help for subcommand-level --help/-h instead of throwing a flag error', async () => {
-    // Regression: runMediaFileUpload/runMediaFileDownload register only their
-    // own boolean flags (upload: `json`; download: `debug`, `json`), so a
-    // `--help` sitting in the subcommand args used to fall through to parseFlags
-    // and exit 1 with `Missing value for --help.`. Subcommand-level help must
-    // now print the shared media-file help and exit 0. execFileAsync rejects on
-    // any non-zero exit, so a resolved call already asserts the exit-0 contract.
+  it('renders media transfer help for upload/download subcommand-level --help/-h instead of throwing a flag error', async () => {
     const invocations = [
-      ['media-file', 'upload', '--help'],
-      ['media-file', 'upload', '-h'],
-      ['media-file', 'download', '--help'],
-      ['media-file', 'download', '-h'],
-      // Bare `help` (word) is recognized for both subcommands too.
-      ['media-file', 'upload', 'help'],
-      ['media-file', 'download', 'help'],
-      // Help wins even when it trails otherwise-real flags.
-      ['media-file', 'upload', '--input-file', '/tmp/x.jpg', '--help'],
-      // ...including after a value-taking flag on download.
+      ['media', 'upload', '--help'],
+      ['media', 'upload', '-h'],
+      ['media', 'download', '--help'],
+      ['media', 'download', '-h'],
+      ['media', 'upload', 'help'],
+      ['media', 'download', 'help'],
+      ['media', 'upload', '--input-file', '/tmp/x.jpg', '--help'],
       [
-        'media-file',
+        'media',
         'download',
         '--reference',
         'postplus-media://bucket/object',
@@ -5781,50 +5759,12 @@ describe('hosted domain commands', () => {
         'build/index.js',
         ...invocation,
       ]);
-      assert.match(stdout, /postplus media-file upload --input-file/u);
-      assert.match(stdout, /postplus media-file download \(--reference/u);
+      assert.match(stdout, /postplus media upload --input-file/u);
+      assert.match(stdout, /postplus media download \(--reference/u);
     }
   });
 
   it('prints manifest-driven public hosted request schemas without requiring auth', async () => {
-    const { stdout: researchStdout } = await execFileAsync(process.execPath, [
-      'build/index.js',
-      'research',
-      'schema',
-      '--route',
-      'youtube-channel-summary',
-      '--json',
-    ]);
-    const researchReport = JSON.parse(researchStdout) as Record<
-      string,
-      unknown
-    >;
-    assert.equal(researchReport.selectedRouteKey, 'youtube-channel-summary');
-    // The full enum sets of selectable targets come from the manifest, not a
-    // hand-maintained catalog of example payloads.
-    assert.ok(
-      (researchReport.routeKeys as string[]).includes(
-        'youtube-channel-summary',
-      ),
-    );
-    const researchRoutes = researchReport.routes as Array<{
-      routeKey: string;
-      fields: Array<{ name: string; flag: string | null }>;
-      example: string;
-    }>;
-    assert.equal(researchRoutes.length, 1);
-    assert.equal(researchRoutes[0]?.routeKey, 'youtube-channel-summary');
-    assert.ok(
-      researchRoutes[0]?.fields.some((field) => field.flag === '--channel'),
-    );
-    assert.match(
-      researchRoutes[0]?.example ?? '',
-      /research run youtube-channel-summary/u,
-    );
-    assert.doesNotMatch(
-      researchStdout,
-      /actorId|datasetId|providerModelPath|collectionKey|sourceKey|--request/u,
-    );
 
     const { stdout } = await execFileAsync(process.execPath, [
       'build/index.js',
@@ -5840,7 +5780,7 @@ describe('hosted domain commands', () => {
     assert.equal(report.domain, 'media');
     assert.match(
       String(report.command),
-      /postplus media <verb> <endpoint-key>/u,
+      /postplus media generate-image\|generate-video <endpoint-key>/u,
     );
     assert.ok(
       (report.endpointKeys as string[]).includes('video-seedance-2-5-text'),
@@ -5897,52 +5837,8 @@ describe('hosted domain commands', () => {
 
   });
 
-  it('prints manifest-driven transcription media field contract without example payloads', async () => {
-    const { stdout } = await execFileAsync(process.execPath, [
-      'build/index.js',
-      'media',
-      'schema',
-      '--endpoint',
-      'transcription',
-      '--json',
-    ]);
-    const report = JSON.parse(stdout) as Record<string, unknown>;
-    assert.equal(report.selectedEndpointKey, 'transcription');
-    assert.equal(Object.hasOwn(report, 'examples'), false);
-
-    const endpoints = report.endpoints as Array<{
-      endpointKey: string;
-      fields: Array<{
-        name: string;
-        kind: string;
-        type: string;
-        flag: string | null;
-        default?: unknown;
-        enumValues?: string[];
-      }>;
-    }>;
-    assert.equal(endpoints.length, 1);
-    assert.equal(endpoints[0].endpointKey, 'transcription');
-    const byName = new Map(
-      endpoints[0].fields.map((field) => [field.name, field]),
-    );
-    assert.equal(byName.get('audio')?.kind, 'intent');
-    assert.equal(byName.get('audio')?.flag, '--audio');
-    assert.equal(byName.get('task')?.kind, 'default');
-    assert.deepEqual(byName.get('task')?.enumValues, [
-      'transcribe',
-      'translate',
-    ]);
-    assert.equal(byName.get('task')?.default, 'transcribe');
-    assert.equal(byName.get('mediaSeconds')?.kind, 'runner-managed');
-    assert.equal(byName.get('mediaSeconds')?.flag, null);
-    // The retired catalog's example-only fields are gone from the contract.
-    assert.equal(byName.has('response_format'), false);
-    assert.equal(byName.has('timestamp_granularities'), false);
-  });
-
   it('synthesizes a copy-pasteable example per media endpoint (required ∪ prompt, enums at first value)', () => {
-    for (const endpointKey of ['transcription', 'video-seedance-2-5-text']) {
+    for (const endpointKey of ['image-gpt-image-2-text', 'video-seedance-2-5-text']) {
       const report = buildHostedRequestSchemaReport({
         domain: 'media',
         endpointKey,
@@ -6001,7 +5897,7 @@ describe('hosted domain commands', () => {
       // estimate line prices the same request with no charge.
       assert.match(
         example.command,
-        new RegExp(`^postplus media \\w+ ${endpointKey}`, 'u'),
+        new RegExp(`^postplus media (?:generate-image|generate-video) ${endpointKey}`, 'u'),
       );
       assert.match(
         example.estimate,
@@ -6035,72 +5931,18 @@ describe('hosted domain commands', () => {
     );
   });
 
-  it('rejects unknown hosted research schema routes', async () => {
-    await assert.rejects(
-      execFileAsync(process.execPath, [
-        'build/index.js',
-        'research',
-        'schema',
-        '--route',
-        'instagram-missing-provider',
-        '--json',
-      ]),
-      (error) => {
-        const execError = error as Error & {
-          stdout?: string;
-        };
-
-        assert.match(
-          JSON.parse(execError.stdout ?? '{}').error.message,
-          /Unknown research route instagram-missing-provider/u,
-        );
-        assert.equal(JSON.parse(execError.stdout ?? '{}').error.action, 'Run postplus research schema --help.');
-        return true;
-      },
-    );
-  });
-
-  it('prints a per-endpoint flags-surface --help with the three-class field breakdown', async () => {
-    const { stdout } = await execFileAsync(process.execPath, [
-      'build/index.js',
-      'media',
-      'transcribe',
-      'transcription',
-      '--help',
-    ]);
-
-    assert.match(stdout, /media transcribe transcription/u);
-    assert.match(stdout, /Surface: flags/u);
-    assert.match(stdout, /Intent \(you must \/ may write\):/u);
-    assert.match(
-      stdout,
-      /--audio {2}\[audio input: local path \| HTTPS \| PostPlus media reference \| data URI; required\]/u,
-    );
-    assert.match(
-      stdout,
-      /--task {2}\[string; optional; one of \{transcribe, translate\}; default transcribe\]/u,
-    );
-    assert.match(
-      stdout,
-      /Runner-managed \(minted by the CLI; never an input\):/u,
-    );
-    assert.match(stdout, /mediaSeconds \(derived from duration_seconds\)/u);
-    // runner-managed fields are never exposed as flags in the help.
-    assert.doesNotMatch(stdout, /--operationId/u);
-  });
-
   it('prints a per-endpoint flags --help with enum sets, ranges, and defaults', async () => {
     // seedance moved from request-json to the flags surface; the per-endpoint help
     // must still render the manifest enum sets, numeric ranges, and defaults.
     const { stdout } = await execFileAsync(process.execPath, [
       'build/index.js',
       'media',
-      'create',
+      'generate-video',
       'video-seedance-2-5-text',
       '--help',
     ]);
 
-    assert.match(stdout, /media create video-seedance-2-5-text/u);
+    assert.match(stdout, /media generate-video video-seedance-2-5-text/u);
     assert.match(stdout, /Surface: flags/u);
     assert.match(
       stdout,
@@ -6119,1243 +5961,6 @@ describe('hosted domain commands', () => {
       /Runner-managed \(minted by the CLI; never an input\):/u,
     );
     assert.match(stdout, /\n {4}requestDimensions\n/u);
-  });
-
-  it('prints per-target help for semantic research and normalized video analysis', async () => {
-    const { stdout: researchHelp } = await execFileAsync(process.execPath, [
-      'build/index.js',
-      'research',
-      'run',
-      'tiktok-videos',
-      '--help',
-    ]);
-    assert.match(researchHelp, /research run tiktok-videos/u);
-    assert.match(researchHelp, /--query/u);
-    assert.match(researchHelp, /--limit/u);
-    assert.doesNotMatch(
-      researchHelp,
-      /provider|actor|dataset|collectionKey|sourceKey|--request/u,
-    );
-
-    const { stdout: analyzeHelp } = await execFileAsync(process.execPath, [
-      'build/index.js',
-      'media',
-      'analyze',
-      'video-analysis', '--cloud',
-      '--help',
-    ]);
-    assert.match(analyzeHelp, /flags \(normalized media intent\)/u);
-    assert.match(analyzeHelp, /--video <video>/u);
-    assert.doesNotMatch(analyzeHelp, /--prompt/);
-    assert.match(analyzeHelp, /fixed prompt/);
-    assert.doesNotMatch(analyzeHelp, /Gemini request payload|file_reference/u);
-
-  });
-
-  it('submits semantic Research flags to the unified route without private fields', async () => {
-    const requestDir = await mkdtemp(
-      resolve(tmpdir(), 'postplus-research-run-'),
-    );
-    tempDirs.push(requestDir);
-    const outputPath = resolve(requestDir, 'result.json');
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    let postedUrl: string | null = null;
-    let postedBody: Record<string, unknown> | null = null;
-    globalThis.fetch = async (input, init) => {
-      postedUrl = String(input);
-      postedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      return new Response(
-        JSON.stringify({
-          routeKey: 'google-trends-fast',
-          status: 'completed',
-          output: { items: [] },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    };
-
-    try {
-      assert.equal(
-        await runHostedDomainCommand('research', [
-          'run',
-          'google-trends-fast',
-          '--query',
-          'portable blender',
-          '--output',
-          outputPath,
-        ]),
-        0,
-      );
-      assert.equal(
-        postedUrl,
-        'https://postplus.test/api/postplus-cli/hosted/research',
-      );
-      assert.equal(postedBody?.routeKey, 'google-trends-fast');
-      assert.deepEqual(postedBody?.input, {
-        query: 'portable blender',
-        country: 'US',
-        time_range: 'today 12-m',
-      });
-      assert.doesNotMatch(
-        JSON.stringify(postedBody),
-        /actorId|datasetId|collectionKey|sourceKey|maxTotalChargeUsd/u,
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('waits by polling the same unified Research handle and never resubmits', async () => {
-    const requestDir = await mkdtemp(
-      resolve(tmpdir(), 'postplus-research-wait-'),
-    );
-    tempDirs.push(requestDir);
-    const outputPath = resolve(requestDir, 'result.json');
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    const bodies: Array<Record<string, unknown>> = [];
-    const skillHeaders: Array<string | undefined> = [];
-    globalThis.fetch = async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      bodies.push(body);
-      skillHeaders.push(
-        Object.fromEntries(
-          Object.entries((init?.headers ?? {}) as Record<string, string>).map(
-            ([key, value]) => [key.toLowerCase(), value],
-          ),
-        )['x-postplus-skill-name'],
-      );
-      return new Response(
-        JSON.stringify(
-          bodies.length === 1
-            ? {
-                routeKey: 'google-trends-fast',
-                runHandle: 'sealed-run-1',
-                status: 'processing',
-              }
-            : {
-                routeKey: 'google-trends-fast',
-                runHandle: null,
-                status: 'completed',
-                output: { items: [{ query: 'portable blender' }] },
-              },
-        ),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    };
-
-    try {
-      assert.equal(
-        await runHostedDomainCommand('research', [
-          'run',
-          'google-trends-fast',
-          '--query',
-          'portable blender',
-          '--wait',
-          '--poll-interval-seconds',
-          '0.001',
-          '--output',
-          outputPath,
-        ]),
-        0,
-      );
-      assert.equal(bodies.length, 2);
-      assert.equal(bodies[0]?.routeKey, 'google-trends-fast');
-      assert.deepEqual(bodies[1], {
-        routeKey: 'google-trends-fast',
-        runHandle: 'sealed-run-1',
-      });
-      assert.deepEqual(skillHeaders, ['google-trends-research', undefined]);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('retains a stateless V2 Meta checkpoint handle until the server confirms a durable operation', async () => {
-    const dir = await mkdtemp(resolve(tmpdir(), 'postplus-meta-v2-'));
-    tempDirs.push(dir);
-    const checkpoint = resolve(dir, 'result.json');
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-    const routeKey = 'facebook-ads-library';
-    const pending = {
-      routeKey,
-      operationId: 'old-stateless-op',
-      runHandle: 'sealed-v2-handle',
-      status: 'processing',
-      settlement_pending: true,
-    };
-    await writeFile(checkpoint, JSON.stringify(pending));
-    const calls: unknown[] = [];
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (_url, init) => {
-      const body = JSON.parse(String(init?.body));
-      calls.push(body);
-      if (body.sourceOperationId) return Response.json({code: 'postplus_cli_hosted_async_run_not_found'}, {status: 404});
-      assert.deepEqual(body, {routeKey, runHandle: pending.runHandle});
-      return Response.json(calls.length === 1 ? pending : {
-        ...pending, status: 'completed', settlement_pending: false, runHandle: null,
-        output: { items: [{ ad_archive_id: '123' }] },
-      });
-    };
-    try {
-      assert.equal(await runHostedDomainCommand('research', [
-        'run', '--resume-from', checkpoint, '--poll-interval-seconds', '0.01', '--wait-seconds', '1',
-      ]), 0);
-      assert.equal(calls.length, 2);
-      assert.equal(JSON.parse(await readFile(checkpoint, 'utf8')).status, 'completed');
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('delivers Meta Ads from submit and checkpoint before settlement or media finishes', async () => {
-    const dir = await mkdtemp(resolve(tmpdir(), 'postplus-meta-ready-'));
-    tempDirs.push(dir);
-    const outputPath = resolve(dir, 'result.json');
-    await setLocalSession({
-      accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token', sessionExpiresAt: null,
-      userEmail: 'agent@example.com', userId: 'user_1',
-    });
-    const routeKey = 'facebook-ads-library';
-    const operationId = 'meta-ads-original';
-    const processing = {
-      routeKey, operationId, runHandle: 'sealed-meta-run', status: 'processing',
-      accountId: 'account_1', results_ready: false, settlement_pending: true,
-    };
-    const mediaRefId = '807d9003-e88c-4a7e-b73f-354e145431d0';
-    const ready = {
-      ...processing, results_ready: true,
-      output: {
-        items: [{ad_archive_id: '123'}],
-        media_preservation: {state: 'saving', missing: [{media_ref_id: mediaRefId}]},
-      },
-    };
-    const originalFetch = globalThis.fetch;
-    const bodies: unknown[] = [];
-    const submit = (wait: string[], expectPoll: boolean) => {
-      globalThis.fetch = async (url, init) => {
-        const body = JSON.parse(String(init?.body));
-        bodies.push(body);
-        if (body.input) return Response.json(expectPoll ? processing : ready, { status: 202 });
-        assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), processing);
-        if (String(url).endsWith('/stream')) {
-          return new Response(
-            `event: result\ndata: ${JSON.stringify(ready)}\n\n`,
-            { status: 200, headers: { 'content-type': 'text/event-stream' } },
-          );
-        }
-        return Response.json(ready, { status: 202 });
-      };
-      return runHostedDomainCommand('research', [
-        'run', routeKey, '--query', 'running shoes', '--hosted-operation-id', operationId,
-        '--output', outputPath, ...wait,
-      ]);
-    };
-    try {
-      assert.equal(await submit(['--wait'], false), 0);
-      assert.equal(bodies.length, 1);
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), ready);
-      bodies.length = 0;
-      assert.equal(await submit(['--wait'], true), 0);
-      assert.equal(bodies.length, 2);
-      assert.deepEqual(bodies[1], {routeKey, sourceOperationId: operationId, waitMs: 600_000});
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), ready);
-      bodies.length = 0;
-      assert.equal(await submit(['--wait', 'false'], true), 0);
-      assert.equal(bodies.length, 1);
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), processing);
-
-      await writeFile(outputPath, JSON.stringify({...processing, runHandle: null}));
-      bodies.length = 0;
-      globalThis.fetch = async (_url, init) => {
-        bodies.push(JSON.parse(String(init?.body)));
-        return Response.json(ready, {status: 202});
-      };
-      assert.equal(await runHostedDomainCommand('research', [
-        'run', '--resume-from', outputPath, '--wait-seconds', '0',
-      ]), 0);
-      assert.deepEqual(bodies, [{routeKey, sourceOperationId: operationId}]);
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), ready);
-
-      // Explicit --poll-interval-seconds skips SSE and polls directly; default --wait falls back on 503.
-      const urls: string[] = [];
-      globalThis.fetch = async (url, init) => {
-        urls.push(String(url));
-        const body = JSON.parse(String(init?.body));
-        if (body.input) return Response.json(processing, { status: 202 });
-        if (String(url).endsWith('/stream')) {
-          return Response.json({ message: 'Gateway unavailable' }, { status: 503 });
-        }
-        return Response.json(ready, { status: 202 });
-      };
-      assert.equal(await runHostedDomainCommand('research', [
-        'run', routeKey, '--query', 'running shoes', '--hosted-operation-id', operationId,
-        '--output', outputPath, '--wait', '--poll-interval-seconds', '0.01',
-      ]), 0);
-      assert.equal(urls.some((u) => u.endsWith('/stream')), false);
-
-      urls.length = 0;
-      assert.equal(await runHostedDomainCommand('research', [
-        'run', routeKey, '--query', 'running shoes', '--hosted-operation-id', operationId,
-        '--output', outputPath, '--wait',
-      ]), 0);
-      assert.equal(urls.some((u) => u.endsWith('/stream')), true);
-      assert.equal(urls.filter((u) => u.endsWith('/research')).length, 2);
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), ready);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('reuses one connection for the status reads of each Meta wait and resume', { timeout: 5000 }, async (t) => {
-    const routeKey = 'facebook-ads-library';
-    const operationId = 'original-meta-run';
-    const pending = {
-      routeKey, operationId, accountId: 'account_1',
-      status: 'processing', results_ready: false, settlement_pending: true,
-    };
-    const ready = { ...pending, results_ready: true, output: { items: [] } };
-    const submissions: Socket[] = [];
-    const statusRequests: { body: unknown; socket: Socket }[] = [];
-    const server = createServer(async (request, response) => {
-      if (request.method !== 'POST' || request.url !== '/api/postplus-cli/hosted/research') {
-        response.writeHead(404).end();
-        return;
-      }
-      let raw = '';
-      for await (const chunk of request) raw += chunk;
-      const body = JSON.parse(raw);
-      let payload = pending;
-      if (body.input) {
-        submissions.push(request.socket);
-      } else {
-        statusRequests.push({ body, socket: request.socket });
-        if (statusRequests.length === 4) payload = ready;
-      }
-      response.writeHead(202, { 'content-type': 'application/json' });
-      response.end(JSON.stringify(payload));
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => new Promise<void>((resolve) => {
-      server.close(resolve);
-      server.closeAllConnections();
-    }));
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    const apiBaseUrl = `http://127.0.0.1:${address.port}`;
-    process.env.POSTPLUS_API_BASE_URL = apiBaseUrl;
-    process.env.http_proxy = '';
-    process.env.https_proxy = '';
-    process.env.no_proxy = '*';
-    const dir = await mkdtemp(resolve(tmpdir(), 'postplus-meta-status-sockets-'));
-    tempDirs.push(dir);
-    const checkpoint = resolve(dir, 'result.json');
-    await setLocalSession({
-      accountId: 'account_1', accountName: 'Account', apiBaseUrl,
-      cliSessionToken: 'fixture-cli-session', sessionExpiresAt: null,
-      userEmail: 'agent@example.com', userId: 'user_1',
-    });
-    const wait = ['--poll-interval-seconds', '0.025', '--wait-seconds', '2'];
-    const assertWait = () => {
-      assert.equal(statusRequests.length, 4);
-      assert.ok(statusRequests.every(({ socket }) => socket === statusRequests[0]?.socket));
-      assert.deepEqual(statusRequests.map(({ body }) => body),
-        Array.from({ length: 4 }, () => ({ routeKey, sourceOperationId: operationId })));
-    };
-
-    assert.equal(await runHostedDomainCommand('research', [
-      'run', routeKey, '--query', 'running shoes', '--hosted-operation-id', operationId,
-      '--output', checkpoint, '--wait', ...wait,
-    ]), 0);
-    assertWait();
-    const submitWaitConnection = statusRequests[0]?.socket;
-    assert.equal(submissions.length, 1);
-    assert.notEqual(submitWaitConnection, submissions[0]);
-    assert.deepEqual(JSON.parse(await readFile(checkpoint, 'utf8')), ready);
-
-    statusRequests.length = 0;
-    await writeFile(checkpoint, JSON.stringify(pending));
-    assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', checkpoint, ...wait]), 0);
-    assertWait();
-    assert.notEqual(statusRequests[0]?.socket, submitWaitConnection);
-    assert.equal(submissions.length, 1);
-    assert.deepEqual(JSON.parse(await readFile(checkpoint, 'utf8')), ready);
-  });
-
-  it('rejects a malformed or mismatched Meta ready response and preserves the original checkpoint', async () => {
-    const dir = await mkdtemp(resolve(tmpdir(), 'postplus-meta-invalid-ready-'));
-    tempDirs.push(dir);
-    const outputPath = resolve(dir, 'result.json');
-    await setLocalSession({
-      accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token', sessionExpiresAt: null,
-      userEmail: 'agent@example.com', userId: 'user_1',
-    });
-    const originalFetch = globalThis.fetch;
-    const checkpoint = {
-      routeKey: 'facebook-ads-library', operationId: 'meta-original', runHandle: 'sealed-meta',
-      status: 'processing', accountId: 'account_1', results_ready: false,
-    };
-    try {
-      for (const response of [
-        {operationId: 'meta-other', output: {items: []}},
-        {output: {}},
-        {output: {items: []}, status: 'failed'},
-      ]) {
-        await writeFile(outputPath, JSON.stringify(checkpoint));
-        globalThis.fetch = async () => Response.json({
-          ...checkpoint, results_ready: true, ...response,
-        });
-        await assert.rejects(runHostedDomainCommand('research', [
-          'run', '--resume-from', outputPath, '--wait-seconds', '0',
-        ]), /different research operation|without a valid research result/);
-        assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), checkpoint);
-      }
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('keeps one Meta status read in flight and uses the same one-second cadence after 30 seconds', {timeout: 5000}, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    let elapsed = 0;
-    t.mock.method(performance, 'now', () => elapsed);
-    const flush = async () => new Promise<void>((resolve) => setImmediate(resolve));
-    const tick = async (milliseconds: number) => {
-      elapsed += milliseconds;
-      t.mock.timers.tick(milliseconds);
-      await flush();
-    };
-    const routeKey = 'facebook-ads-library';
-    const operationId = 'meta-original';
-    const starts: number[] = [];
-    const ready = {
-      routeKey, operationId, runHandle: 'sealed-meta', status: 'processing',
-      results_ready: true, settlement_pending: true, output: {items: []},
-    };
-    const firstStarted = Promise.withResolvers<void>();
-    const secondStarted = Promise.withResolvers<void>();
-    const finishFirst = Promise.withResolvers<void>();
-    let finishAll = false;
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (_url, init) => {
-      const body = JSON.parse(String(init?.body));
-      if (body.input) return Response.json({...ready, results_ready: false, output: null});
-      assert.deepEqual(body, {routeKey, sourceOperationId: operationId});
-      starts.push(elapsed);
-      if (starts.length === 1) {
-        firstStarted.resolve();
-        await finishFirst.promise;
-      }
-      if (starts.length === 2) secondStarted.resolve();
-      return Response.json(!finishAll && starts.length < 3
-        ? {...ready, results_ready: false, output: null}
-        : ready);
-    };
-    const waiting = runHostedDomainCommand('research', [
-      'run', routeKey, '--query', 'running shoes', '--hosted-operation-id', operationId,
-      '--wait', '--poll-interval-seconds', '1',
-    ], {
-      auth: {apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token'},
-    });
-    const waitForStatus = (seen: Promise<void>) => Promise.race([
-      seen,
-      waiting.then(() => { throw new Error('Meta wait finished before the expected status request'); }),
-    ]);
-    try {
-      await waitForStatus(firstStarted.promise);
-      assert.deepEqual(starts, [0]);
-      await tick(31_000);
-      assert.deepEqual(starts, [0]);
-      finishFirst.resolve();
-      await waitForStatus(secondStarted.promise);
-      await flush();
-      assert.deepEqual(starts, [0, 31_000]);
-      await tick(999);
-      assert.deepEqual(starts, [0, 31_000]);
-      await tick(1);
-      assert.deepEqual(await waiting, ready);
-      assert.deepEqual(starts, [0, 31_000, 32_000]);
-    } finally {
-      finishAll = true;
-      finishFirst.resolve();
-      await tick(8000);
-      await waiting.catch(() => {});
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('streams preserved Instagram and TikTok research routes via SSE and returns on results_ready', async () => {
-    const originalFetch = globalThis.fetch;
-    try {
-      for (const [routeKey, extraArgs] of [
-        ['instagram-posts', ['--url', 'https://www.instagram.com/p/C000001/']],
-        ['tiktok-profiles', ['--handle', 'postplus_creator']],
-      ] as const) {
-        const operationId = `op-${routeKey}`;
-        const ready = {
-          routeKey,
-          operationId,
-          runHandle: `sealed-${routeKey}`,
-          status: 'processing',
-          results_ready: true,
-          settlement_pending: true,
-          output: { collectionKey: routeKey, itemCount: 1, items: [{ id: '1' }] },
-        };
-        let streamCalls = 0;
-        globalThis.fetch = async (url, init) => {
-          const parsedUrl = new URL(String(url));
-          const body = JSON.parse(String(init?.body));
-          if (parsedUrl.pathname === '/api/postplus-cli/hosted/research/stream') {
-            streamCalls++;
-            assert.equal(body.routeKey, routeKey);
-            assert.equal(body.sourceOperationId, operationId);
-            assert.equal(typeof body.waitMs, 'number');
-            return new Response(
-              `event: result\ndata: ${JSON.stringify(ready)}\n\n`,
-              {
-                status: 200,
-                headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-              },
-            );
-          }
-          assert.equal(parsedUrl.pathname, '/api/postplus-cli/hosted/research');
-          assert.equal(body.routeKey, routeKey);
-          return Response.json({ ...ready, results_ready: false, output: null });
-        };
-        const result = await runHostedDomainCommand(
-          'research',
-          ['run', routeKey, ...extraArgs, '--hosted-operation-id', operationId, '--wait'],
-          {
-            auth: { apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token' },
-          },
-        );
-        assert.equal(streamCalls, 1);
-        assert.deepEqual(result, ready);
-      }
-
-      // Unpreserved tiktok-ads-top must stay on legacy polling without SSE.
-      let legacyStreamCalls = 0;
-      let legacyPollCalls = 0;
-      const legacyCompleted = {
-        routeKey: 'tiktok-ads-top',
-        operationId: 'op-tiktok-ads-top',
-        runHandle: 'sealed-tiktok-ads-top',
-        status: 'completed',
-        output: { collectionKey: 'tiktok-ads-top', itemCount: 1, items: [{ id: '1' }] },
-      };
-      globalThis.fetch = async (url, init) => {
-        const parsedUrl = new URL(String(url));
-        const body = JSON.parse(String(init?.body));
-        if (parsedUrl.pathname === '/api/postplus-cli/hosted/research/stream') {
-          legacyStreamCalls++;
-          throw new Error('Unexpected SSE call for unpreserved tiktok-ads-top');
-        }
-        assert.equal(parsedUrl.pathname, '/api/postplus-cli/hosted/research');
-        if (body.input) {
-          return Response.json({
-            ...legacyCompleted,
-            status: 'processing',
-            output: null,
-          });
-        }
-        legacyPollCalls++;
-        return Response.json(legacyCompleted);
-      };
-      const legacyResult = await runHostedDomainCommand(
-        'research',
-        [
-          'run',
-          'tiktok-ads-top',
-          '--limit',
-          '5',
-          '--hosted-operation-id',
-          'op-tiktok-ads-top',
-          '--wait',
-          '--poll-interval-seconds',
-          '0.001',
-        ],
-        {
-          auth: { apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token' },
-        },
-      );
-      assert.equal(legacyStreamCalls, 0);
-      assert.equal(legacyPollCalls, 1);
-      assert.deepEqual(legacyResult, legacyCompleted);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('retries a transient Meta status read and stops on permission loss', async () => {
-    const routeKey = 'facebook-ads-library';
-    const operationId = 'meta-original';
-    const ready = {
-      routeKey, operationId, runHandle: 'sealed-meta', status: 'processing',
-      results_ready: true, settlement_pending: true, output: {items: []},
-    };
-    const originalFetch = globalThis.fetch;
-    try {
-      for (const status of [429, 403]) {
-        let submits = 0;
-        let checks = 0;
-        globalThis.fetch = async (_url, init) => {
-          const body = JSON.parse(String(init?.body));
-          if (body.input) {
-            submits++;
-            return Response.json({...ready, results_ready: false, output: null});
-          }
-          assert.deepEqual(body, {routeKey, sourceOperationId: operationId});
-          checks++;
-          return checks === 1
-            ? Response.json(
-                {code: 'meta_status_unavailable', message: 'Meta status read unavailable'},
-                {status, headers: {'retry-after': '0'}},
-              )
-            : Response.json(ready);
-        };
-        const waiting = runHostedDomainCommand('research', [
-          'run', routeKey, '--query', 'running shoes', '--hosted-operation-id', operationId,
-          '--wait', '--poll-interval-seconds', '0.001',
-        ], {
-          auth: {apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token'},
-        });
-        if (status === 429) assert.deepEqual(await waiting, ready);
-        else await assert.rejects(waiting, /Meta status read unavailable/);
-        assert.equal(submits, 1);
-        assert.equal(checks, status === 429 ? 2 : 1);
-      }
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('checkpoints an accepted Research run before polling and preserves it when polling fails', async () => {
-    const requestDir = await mkdtemp(
-      resolve(tmpdir(), 'postplus-research-checkpoint-first-'),
-    );
-    tempDirs.push(requestDir);
-    const outputPath = resolve(requestDir, 'result.json');
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    const bodies: Array<Record<string, unknown>> = [];
-    globalThis.fetch = async (_input, init) => {
-      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      if (bodies.length === 1) {
-        return new Response(
-          JSON.stringify({
-            routeKey: 'google-trends-fast',
-            runHandle: 'sealed-run-checkpoint-1',
-            status: 'processing',
-          }),
-          { status: 202, headers: { 'content-type': 'application/json' } },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          code: 'postplus_cli_research_poll_unavailable',
-          error: 'Research status is temporarily unavailable.',
-          status: 503,
-        }),
-        { status: 503, headers: { 'content-type': 'application/json' } },
-      );
-    };
-
-    try {
-      assert.equal(
-        await runHostedDomainCommand('research', [
-          'run',
-          'google-trends-fast',
-          '--query',
-          'portable blender',
-          '--wait',
-          '--poll-interval-seconds',
-          '0.001',
-          '--output',
-          outputPath,
-        ]),
-        1,
-      );
-      assert.equal(bodies.length, 2);
-      assert.equal(typeof bodies[0]?.operationId, 'string');
-      assert.deepEqual(bodies[1], {
-        routeKey: 'google-trends-fast',
-        runHandle: 'sealed-run-checkpoint-1',
-      });
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), {
-        routeKey: 'google-trends-fast',
-        runHandle: 'sealed-run-checkpoint-1',
-        status: 'processing',
-      });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('saves research identity before the first POST and recovers a lost response without another submit', async () => {
-    const requestDir = await mkdtemp(resolve(tmpdir(), 'postplus-research-first-response-'));
-    tempDirs.push(requestDir);
-    const checkpointPath = resolve(requestDir, 'result.json');
-    await setLocalSession({ accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token', sessionExpiresAt: null, userEmail: 'agent@example.com', userId: 'user_1' });
-    const originalFetch = globalThis.fetch;
-    const bodies: Array<Record<string, unknown>> = [];
-    let originalOperation: unknown;
-    globalThis.fetch = async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      bodies.push(body);
-      if ('input' in body) {
-        const saved = JSON.parse(await readFile(checkpointPath, 'utf8'));
-        assert.equal(saved.researchRecovery.operationId, body.operationId);
-        assert.equal(saved.researchRecovery.accountId, 'account_1');
-        originalOperation = body.operationId;
-        throw new TypeError('first response lost after acceptance');
-      }
-      assert.deepEqual(body, {routeKey: 'google-trends-fast', sourceOperationId: originalOperation});
-      return new Response(JSON.stringify({routeKey: 'google-trends-fast', operationId: originalOperation, status: 'completed', output: {items: [{query: 'portable blender'}]}}), {headers: {'content-type': 'application/json'}});
-    };
-    try {
-      await assert.rejects(() => runHostedDomainCommand('research', ['run', 'google-trends-fast', '--query', 'portable blender', '--output', checkpointPath]));
-      const saved = JSON.parse(await readFile(checkpointPath, 'utf8'));
-      assert.equal(saved.status, 'submission_unknown');
-      // Another environment cannot consume this private recovery identity.
-      await writeFile(checkpointPath, JSON.stringify({...saved, researchRecovery: {...saved.researchRecovery, apiOrigin: 'https://other.test'}}));
-      await assert.rejects(() => runHostedDomainCommand('research', ['run', '--resume-from', checkpointPath, '--wait-seconds', '0']), /another account or environment/);
-      assert.equal(bodies.length, 1);
-      await writeFile(checkpointPath, JSON.stringify(saved));
-      assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', checkpointPath, '--wait-seconds', '0']), 0);
-      assert.equal(bodies.length, 2);
-      assert.equal(bodies.filter(body => 'input' in body).length, 1);
-      assert.equal(JSON.parse(await readFile(checkpointPath, 'utf8')).status, 'completed');
-    } finally { globalThis.fetch = originalFetch; }
-  });
-
-  it('research admits the saved exact request only after typed absence and never after a failed lookup', async () => {
-    const requestDir = await mkdtemp(resolve(tmpdir(), 'postplus-research-admission-'));
-    tempDirs.push(requestDir);
-    const checkpointPath = resolve(requestDir, 'result.json');
-    await setLocalSession({ accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token', sessionExpiresAt: null, userEmail: 'agent@example.com', userId: 'user_1' });
-    const saved = {routeKey: 'google-trends-fast', status: 'submission_unknown', researchRecovery: {schemaVersion: 1, accountId: 'account_1', apiOrigin: 'https://postplus.test', operationId: 'same-research-operation', skillName: 'google-trends-research', input: {query: 'portable blender'}}};
-    const originalFetch = globalThis.fetch;
-    try {
-      for (const missing of [false, true]) {
-        await writeFile(checkpointPath, JSON.stringify(saved));
-        const bodies: Array<Record<string, unknown>> = [];
-        globalThis.fetch = async (_input, init) => {
-          const body = JSON.parse(String(init?.body)); bodies.push(body);
-          if (body.sourceOperationId) return Response.json({code: missing ? 'postplus_cli_hosted_async_run_not_found' : 'postplus_cli_hosted_provider_upstream_failed', message: 'lookup unavailable'}, {status: missing ? 404 : 503});
-          assert.deepEqual(body, {routeKey: 'google-trends-fast', operationId: 'same-research-operation', input: {query: 'portable blender'}});
-          return Response.json({routeKey: 'google-trends-fast', status: 'completed', operationId: body.operationId, output: {items: []}});
-        };
-        assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', checkpointPath, '--wait-seconds', '0']), missing ? 0 : 1);
-        assert.equal(bodies.length, missing ? 2 : 1);
-        if (!missing) assert.deepEqual(JSON.parse(await readFile(checkpointPath, 'utf8')), saved);
-      }
-    } finally { globalThis.fetch = originalFetch; }
-  });
-
-  it('resumes a Research checkpoint in a new invocation without submitting again', async () => {
-    const requestDir = await mkdtemp(
-      resolve(tmpdir(), 'postplus-research-resume-'),
-    );
-    tempDirs.push(requestDir);
-    const checkpointPath = resolve(requestDir, 'result.json');
-    await writeFile(
-      checkpointPath,
-      JSON.stringify({
-        routeKey: 'google-trends-fast',
-        runHandle: 'sealed-run-resume-1',
-        status: 'processing',
-      }),
-    );
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    const requests: Array<{
-      body: Record<string, unknown>;
-      headers: Record<string, string>;
-    }> = [];
-    globalThis.fetch = async (_input, init) => {
-      requests.push({
-        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
-        headers: Object.fromEntries(
-          Object.entries((init?.headers ?? {}) as Record<string, string>).map(
-            ([key, value]) => [key.toLowerCase(), value],
-          ),
-        ),
-      });
-      return new Response(
-        JSON.stringify({
-          routeKey: 'google-trends-fast',
-          runHandle: null,
-          status: 'completed',
-          output: { items: [{ query: 'portable blender' }] },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    };
-
-    try {
-      assert.equal(
-        await runHostedDomainCommand('research', [
-          'run',
-          '--resume-from',
-          checkpointPath,
-          '--wait-seconds',
-          '0',
-        ]),
-        0,
-      );
-      assert.equal(requests.length, 1);
-      assert.deepEqual(requests[0]?.body, {
-        routeKey: 'google-trends-fast',
-        runHandle: 'sealed-run-resume-1',
-      });
-      assert.equal(requests[0]?.headers['x-postplus-skill-name'], undefined);
-      assert.equal(
-        (
-          JSON.parse(await readFile(checkpointPath, 'utf8')) as {
-            status: string;
-          }
-        ).status,
-        'completed',
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('Research wait keeps the original run until business completion and credit settlement both finish', async () => {
-    const requestDir = await mkdtemp(resolve(tmpdir(), 'postplus-research-settlement-wait-'));
-    tempDirs.push(requestDir);
-    await setLocalSession({ accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token', sessionExpiresAt: null, userEmail: 'agent@example.com', userId: 'user_1' });
-    const originalFetch = globalThis.fetch;
-    try {
-      for (const status of ['completed', 'failed', 'canceled']) {
-        const outputPath = resolve(requestDir, `${status}.json`);
-        const bodies: Array<Record<string, unknown>> = [];
-        const pending = {
-          routeKey: 'google-trends-fast', operationId: `original-${status}`, runHandle: `sealed-${status}`,
-          status, settlement_pending: true,
-          error: status === 'completed' ? null : { code: 'original_failure', message: 'Original provider failure' },
-          output: status === 'completed' ? { items: [{ query: 'portable blender' }] } : null,
-          summary: { raw_records: status === 'completed' ? 1 : 0, sources: [{ state: status }] },
-        };
-        const final = { ...pending, settlement_pending: false, runHandle: null };
-        globalThis.fetch = async (_input, init) => {
-          bodies.push(JSON.parse(String(init?.body)));
-          if (bodies.length === 3) {
-            assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), pending);
-          }
-          return Response.json(bodies.length < 3 ? pending : final);
-        };
-        assert.equal(await runHostedDomainCommand('research', [
-          'run', 'google-trends-fast', '--query', 'portable blender', '--hosted-operation-id', pending.operationId,
-          '--wait', '--poll-interval-seconds', '0.001', '--output', outputPath,
-        ]), 0);
-        assert.equal(bodies.length, 3);
-        assert.equal(bodies.filter(body => 'input' in body).length, 1);
-        assert.deepEqual(bodies.slice(1), [
-          { routeKey: pending.routeKey, runHandle: pending.runHandle },
-          { routeKey: pending.routeKey, runHandle: pending.runHandle },
-        ]);
-        assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), final);
-      }
-    } finally { globalThis.fetch = originalFetch; }
-  });
-
-  it('reopens a completed legacy research checkpoint with status-only reads and saves the same original result', async () => {
-    const dir = await mkdtemp(resolve(tmpdir(), 'postplus-legacy-research-save-')); tempDirs.push(dir);
-    const outputPath = resolve(dir, 'result.json');
-    await setLocalSession({ accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token', sessionExpiresAt: null, userEmail: 'agent@example.com', userId: 'user_1' });
-    const originalFetch = globalThis.fetch; const bodies: Array<Record<string, unknown>> = [];
-    const legacy = { routeKey: 'facebook-ads-library', operationId: 'original-legacy-result', runHandle: null, status: 'completed', settlement_pending: false, output: { items: [] }, billing: { finalizedCredits: 3 } };
-    await writeFile(outputPath, JSON.stringify(legacy));
-    globalThis.fetch = async (_url, init) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      return Response.json({ ...legacy, output: { items: [], media_preservation: { state: bodies.length === 1 ? 'saving' : 'complete', savedCount: bodies.length, totalCount: 2, artifacts: [{ mediaReference: 'postplus-media://results/owner/original.mp4' }] } } });
-    };
-    try {
-      for (const metadata of [
-        { schemaVersion: 1, accountId: 'other', apiOrigin: 'https://postplus.test' },
-        { schemaVersion: 1, accountId: 'account_1', apiOrigin: 'https://other.postplus.test' },
-      ]) {
-        const different = JSON.stringify({ ...legacy, researchRecovery: metadata });
-        await writeFile(outputPath, different);
-        await assert.rejects(runHostedDomainCommand('research', ['run', '--resume-from', outputPath]), /another account or environment/);
-        assert.equal(await readFile(outputPath, 'utf8'), different);
-        assert.equal(bodies.length, 0);
-      }
-      const foreignLegacy = JSON.stringify({ ...legacy, accountId: 'other' });
-      await writeFile(outputPath, foreignLegacy);
-      await assert.rejects(runHostedDomainCommand('research', ['run', '--resume-from', outputPath]), /another account/);
-      assert.equal(bodies.length, 0);
-      assert.equal(await readFile(outputPath, 'utf8'), foreignLegacy);
-      await writeFile(outputPath, JSON.stringify({ ...legacy, accountId: 'account_1' }));
-      assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', outputPath, '--poll-interval-seconds', '0.001']), 0);
-      assert.deepEqual(bodies, [{ routeKey: legacy.routeKey, sourceOperationId: legacy.operationId }, { routeKey: legacy.routeKey, sourceOperationId: legacy.operationId }]);
-      const saved = JSON.parse(await readFile(outputPath, 'utf8'));
-      assert.equal(saved.output.media_preservation.state, 'complete'); assert.equal(saved.billing.finalizedCredits, 3);
-      await writeFile(outputPath, JSON.stringify(legacy));
-      const beforeMissing = await readFile(outputPath, 'utf8');
-      const missingCalls: unknown[] = [];
-      globalThis.fetch = async (_url, init) => {
-        missingCalls.push(JSON.parse(String(init?.body)));
-        return Response.json({ error: { code: 'postplus_cli_hosted_async_run_not_found', message: 'Original result not found' } }, { status: 404 });
-      };
-      assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', outputPath]), 1);
-      assert.deepEqual(missingCalls, [{ routeKey: legacy.routeKey, sourceOperationId: legacy.operationId, waitMs: 45_000 }]);
-      assert.equal(await readFile(outputPath, 'utf8'), beforeMissing);
-    } finally { globalThis.fetch = originalFetch; }
-  });
-
-  it('Research wait can settle the original failed operation when no provider handle exists', async () => {
-    const requestDir = await mkdtemp(resolve(tmpdir(), 'postplus-research-settlement-operation-'));
-    tempDirs.push(requestDir);
-    const outputPath = resolve(requestDir, 'result.json');
-    await setLocalSession({ accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token', sessionExpiresAt: null, userEmail: 'agent@example.com', userId: 'user_1' });
-    const originalFetch = globalThis.fetch;
-    const bodies: Array<Record<string, unknown>> = [];
-    const pending = {
-      routeKey: 'google-trends-fast', operationId: 'original-without-handle', runHandle: null,
-      status: 'failed', settlement_pending: true,
-      error: { code: 'provider_rejected', message: 'Original request rejected' },
-      summary: { raw_records: 0, sources: [{ state: 'failed' }] },
-    };
-    const final = { ...pending, settlement_pending: false };
-    globalThis.fetch = async (_input, init) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      return Response.json(bodies.length === 1 ? pending : final);
-    };
-    try {
-      assert.equal(await runHostedDomainCommand('research', [
-        'run', 'google-trends-fast', '--query', 'portable blender', '--hosted-operation-id', pending.operationId,
-        '--wait', '--poll-interval-seconds', '0.001', '--output', outputPath,
-      ]), 0);
-      assert.equal(bodies.length, 2);
-      assert.deepEqual(bodies[1], { routeKey: pending.routeKey, sourceOperationId: pending.operationId });
-      assert.equal(bodies.filter(body => 'input' in body).length, 1);
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), final);
-    } finally { globalThis.fetch = originalFetch; }
-  });
-
-  it('Research checkpoints retain terminal outcomes and resume guidance while credit settlement is pending', async () => {
-    const requestDir = await mkdtemp(resolve(tmpdir(), 'postplus-research-settlement-resume-'));
-    tempDirs.push(requestDir);
-    await setLocalSession({ accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token', sessionExpiresAt: null, userEmail: 'agent@example.com', userId: 'user_1' });
-    const originalFetch = globalThis.fetch;
-    const originalStderr = process.stderr.write;
-    try {
-      for (const status of ['completed', 'failed', 'canceled']) {
-        let stderr = '';
-        process.stderr.write = ((chunk: unknown) => { stderr += String(chunk); return true; }) as typeof originalStderr;
-        const outputPath = resolve(requestDir, `${status}.json`);
-        const bodies: Array<Record<string, unknown>> = [];
-        const pending = {
-          routeKey: 'google-trends-fast', operationId: `original-${status}`, runHandle: null,
-          status, settlement_pending: true,
-          error: status === 'completed' ? null : { code: 'original_failure', message: 'Original provider failure' },
-          summary: { raw_records: 0, sources: [{ state: status }] },
-        };
-        const final = { ...pending, settlement_pending: false };
-        globalThis.fetch = async (_input, init) => {
-          bodies.push(JSON.parse(String(init?.body)));
-          return Response.json(bodies.length < 3 ? pending : final);
-        };
-        assert.equal(await runHostedDomainCommand('research', [
-          'run', 'google-trends-fast', '--query', 'portable blender', '--hosted-operation-id', pending.operationId,
-          '--output', outputPath,
-        ]), 0);
-        assert.match(stderr, /resume: postplus research run --resume-from/);
-        assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), pending);
-        stderr = '';
-        assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', outputPath, '--wait-seconds', '0']), 0);
-        assert.match(stderr, /resume: postplus research run --resume-from/);
-        assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), pending);
-        stderr = '';
-        assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', outputPath, '--wait-seconds', '0']), 0);
-        assert.equal(stderr, '');
-        assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), final);
-        assert.deepEqual(bodies.slice(1), [
-          { routeKey: pending.routeKey, sourceOperationId: pending.operationId },
-          { routeKey: pending.routeKey, sourceOperationId: pending.operationId },
-        ]);
-        if (status === 'completed') {
-          assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', outputPath, '--wait-seconds', '0']), 0);
-          assert.equal(bodies.length, 4);
-          assert.deepEqual(bodies[3], { routeKey: pending.routeKey, sourceOperationId: pending.operationId });
-        } else {
-          await assert.rejects(() => runHostedDomainCommand('research', ['run', '--resume-from', outputPath, '--wait-seconds', '0']), /already terminal/);
-          assert.equal(bodies.length, 3);
-        }
-        assert.equal(bodies.filter(body => 'input' in body).length, 1);
-      }
-    } finally { globalThis.fetch = originalFetch; process.stderr.write = originalStderr; }
-  });
-
-  it('Research status errors preserve the latest failed outcome and pending settlement checkpoint', async () => {
-    const requestDir = await mkdtemp(resolve(tmpdir(), 'postplus-research-settlement-interrupted-'));
-    tempDirs.push(requestDir);
-    const outputPath = resolve(requestDir, 'result.json');
-    await setLocalSession({ accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token', sessionExpiresAt: null, userEmail: 'agent@example.com', userId: 'user_1' });
-    const originalFetch = globalThis.fetch;
-    const bodies: Array<Record<string, unknown>> = [];
-    const pending = {
-      routeKey: 'google-trends-fast', operationId: 'original-interrupted', runHandle: null,
-      status: 'failed', settlement_pending: true,
-      error: { code: 'provider_failed', message: 'Actual failure reason' },
-      summary: { raw_records: 0, sources: [{ state: 'failed' }] },
-    };
-    globalThis.fetch = async (_input, init) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      if (bodies.length === 1) return Response.json({ ...pending, status: 'processing', runHandle: 'original-handle', error: null });
-      if (bodies.length === 2) return Response.json(pending);
-      return Response.json({ code: 'postplus_cli_research_poll_unavailable', message: 'Status temporarily unavailable' }, { status: 503 });
-    };
-    try {
-      assert.equal(await runHostedDomainCommand('research', [
-        'run', 'google-trends-fast', '--query', 'portable blender', '--hosted-operation-id', pending.operationId,
-        '--wait', '--poll-interval-seconds', '0.001', '--output', outputPath,
-      ]), 1);
-      assert.equal(bodies.length, 3);
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), pending);
-      // A known original run with pending settlement is never re-admitted,
-      // even when a later status read reports typed absence.
-      globalThis.fetch = async (_input, init) => {
-        bodies.push(JSON.parse(String(init?.body)));
-        return Response.json({ code: 'postplus_cli_hosted_async_run_not_found', message: 'Original run missing' }, { status: 404 });
-      };
-      assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', outputPath, '--wait-seconds', '0']), 1);
-      assert.deepEqual(bodies[3], { routeKey: pending.routeKey, sourceOperationId: pending.operationId });
-      assert.equal(bodies.length, 4);
-      assert.equal(bodies.filter(body => 'input' in body).length, 1);
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), pending);
-    } finally { globalThis.fetch = originalFetch; }
-  });
-
-  it('Research resumes nested terminal evidence with pending settlement from its original operation', async () => {
-    const requestDir = await mkdtemp(resolve(tmpdir(), 'postplus-research-settlement-nested-'));
-    tempDirs.push(requestDir);
-    const outputPath = resolve(requestDir, 'result.json');
-    await setLocalSession({ accountId: 'account_1', accountName: 'Account', apiBaseUrl: 'https://postplus.test', cliSessionToken: 'cli-session-token', sessionExpiresAt: null, userEmail: 'agent@example.com', userId: 'user_1' });
-    const pending = { operationId: 'original-nested', output: {
-      routeKey: 'google-trends-fast', runHandle: null, status: 'failed', settlement_pending: true,
-      error: { message: 'Original failure' }, summary: { raw_records: 0 },
-    } };
-    await writeFile(outputPath, JSON.stringify(pending));
-    const originalFetch = globalThis.fetch;
-    const bodies: Array<Record<string, unknown>> = [];
-    globalThis.fetch = async (_input, init) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      return Response.json({ ...pending, output: { ...pending.output, settlement_pending: false } });
-    };
-    try {
-      assert.equal(await runHostedDomainCommand('research', ['run', '--resume-from', outputPath, '--wait-seconds', '0']), 0);
-      assert.deepEqual(bodies, [{ routeKey: pending.output.routeKey, sourceOperationId: pending.operationId }]);
-      assert.deepEqual(JSON.parse(await readFile(outputPath, 'utf8')), { ...pending, output: { ...pending.output, settlement_pending: false } });
-    } finally { globalThis.fetch = originalFetch; }
-  });
-
-  it('rejects legacy Research commands and invalid semantic intent before network access', async () => {
-    const originalFetch = globalThis.fetch;
-    let fetchCalls = 0;
-    globalThis.fetch = async () => {
-      fetchCalls += 1;
-      return new Response('{}');
-    };
-    try {
-      await assert.rejects(
-        () =>
-          runHostedDomainCommand('research', [
-            'collect',
-            'google-trends-fast',
-            '--request',
-            'request.json',
-          ]),
-        /research collect was removed/u,
-      );
-      await assert.rejects(
-        () =>
-          runHostedDomainCommand('research', [
-            'run',
-            'google-trends-fast',
-            '--query',
-            'portable blender',
-            '--limit',
-            '20',
-          ]),
-        /Unknown option for research run: --limit/u,
-      );
-      assert.equal(fetchCalls, 0);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('submits a manifest-driven transcribe request with derived billing dimensions', async () => {
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    let postedBody: unknown = null;
-    globalThis.fetch = async (input, init) => {
-      assert.equal(
-        String(input),
-        'https://postplus.test/api/postplus-cli/hosted/capability',
-      );
-      postedBody = JSON.parse(String(init?.body));
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    };
-
-    try {
-      const result = await runHostedDomainCommand('media', [
-        'transcribe',
-        'transcription',
-        '--audio',
-        'https://example.com/a.mp3',
-        '--duration-seconds',
-        '30',
-        '--enable-timestamps',
-      ]);
-      assert.equal(result, 0);
-      const body = postedBody as Record<string, unknown>;
-      assert.equal(body.capability, 'media-generation');
-      assert.equal(body.operation, 'request');
-      assert.match(
-        String(body.operationId),
-        /^postplus-cli:media:media-generation:request:/u,
-      );
-      assert.deepEqual(body.input, {
-        audio: 'https://example.com/a.mp3',
-        duration_seconds: 30,
-        enable_timestamps: true,
-        language: 'auto',
-        task: 'transcribe',
-      });
-      // The CLI sends only the payload; billing dimensions are derived solely at
-      // the Web boundary, so the wire body carries no requestDimensions.
-      assert.equal(Object.hasOwn(body, 'requestDimensions'), false);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('estimates a flags-surface media request against /hosted/estimate with the same input and no spend fields', async () => {
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    let postedUrl: string | null = null;
-    let postedBody: unknown = null;
-    globalThis.fetch = async (input, init) => {
-      postedUrl = String(input);
-      postedBody = JSON.parse(String(init?.body));
-      return new Response(
-        JSON.stringify({
-          estimateOnly: true,
-          endpointKey: 'transcription',
-          estimatedCredits: 2,
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    };
-
-    try {
-      const result = await runHostedDomainCommand('media', [
-        'estimate',
-        'transcription',
-        '--audio',
-        'https://example.com/a.mp3',
-        '--duration-seconds',
-        '30',
-        '--enable-timestamps',
-      ]);
-      assert.equal(result, 0);
-      assert.equal(
-        postedUrl,
-        'https://postplus.test/api/postplus-cli/hosted/estimate',
-      );
-      const body = postedBody as Record<string, unknown>;
-      assert.equal(body.capability, 'media-generation');
-      assert.equal(body.endpointKey, 'transcription');
-      // The estimate posts the SAME canonical input a create submit would post.
-      assert.deepEqual(body.input, {
-        audio: 'https://example.com/a.mp3',
-        duration_seconds: 30,
-        enable_timestamps: true,
-        language: 'auto',
-        task: 'transcribe',
-      });
-      // A dry-run estimate carries NO spend fields: no operationId, no
-      // quote-confirmation token, no operation verb, no requestDimensions.
-      assert.equal(Object.hasOwn(body, 'operationId'), false);
-      assert.equal(Object.hasOwn(body, 'operation'), false);
-      assert.equal(Object.hasOwn(body, 'quoteConfirmationToken'), false);
-      assert.equal(Object.hasOwn(body, 'requestDimensions'), false);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
   });
 
   it('stages a local role input for an exact estimate without a provider submit', async () => {
@@ -7460,11 +6065,9 @@ describe('hosted domain commands', () => {
         () =>
           runHostedDomainCommand('media', [
             'estimate',
-            'transcription',
-            '--audio',
-            'https://example.com/a.mp3',
-            '--duration-seconds',
-            '30',
+            'image-gpt-image-2-text',
+            '--prompt',
+            'a hero shot',
             '--quote-confirmation-token',
             'tok',
           ]),
@@ -7519,12 +6122,10 @@ describe('hosted domain commands', () => {
       process.stdout.write = (() => true) as typeof process.stdout.write;
       try {
         const result = await runHostedDomainCommand('media', [
-          'transcribe',
-          'transcription',
-          '--audio',
-          'https://example.com/a.mp3',
-          '--duration-seconds',
-          '30',
+          'generate-image',
+          'image-gpt-image-2-text',
+          '--prompt',
+          'a red umbrella',
           ...extraArgs,
         ]);
         assert.equal(result, 0);
@@ -7592,7 +6193,7 @@ describe('hosted domain commands', () => {
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-image',
         'image-gpt-image-2-text',
         '--prompt',
         'a red umbrella',
@@ -8077,51 +6678,6 @@ describe('hosted domain commands', () => {
     }
   });
 
-  it('fast-fails the transcribe verb without a duration before any hosted call', async () => {
-    const originalFetch = globalThis.fetch;
-    let fetchCalls = 0;
-    globalThis.fetch = async () => {
-      fetchCalls += 1;
-      return new Response('{}', {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    };
-
-    try {
-      await assert.rejects(
-        () =>
-          runHostedDomainCommand('media', [
-            'transcribe',
-            'transcription',
-            '--audio',
-            'https://example.com/a.mp3',
-          ]),
-        /Missing required option --duration-seconds/u,
-      );
-      assert.equal(fetchCalls, 0);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('rejects runner-managed billing flags on the transcribe verb', async () => {
-    await assert.rejects(
-      () =>
-        runHostedDomainCommand('media', [
-          'transcribe',
-          'transcription',
-          '--audio',
-          'https://example.com/a.mp3',
-          '--duration-seconds',
-          '30',
-          '--media-seconds',
-          '30',
-        ]),
-      /Unknown option for media transcribe: --media-seconds/u,
-    );
-  });
-
   it('submits a manifest-driven seedance request (flags) with derived billing dimensions', async () => {
     await setLocalSession({
       accountId: 'account_1',
@@ -8149,7 +6705,7 @@ describe('hosted domain commands', () => {
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-video',
         'video-seedance-2-5-text',
         '--prompt',
         'a blue sticky note slides across a white desk',
@@ -8210,10 +6766,10 @@ describe('hosted domain commands', () => {
           () => buildHostedRequestSchemaReport({ domain: 'media', endpointKey: endpoint }),
           /Unknown media endpoint/u,
         );
-        for (const verb of ['create', 'estimate']) {
+        for (const verb of ['generate-video', 'estimate']) {
           await assert.rejects(
             runHostedDomainCommand('media', [verb, endpoint]),
-            /Unknown (?:create target|media estimate endpoint)/u,
+            /Unknown (?:generate-video target|media estimate endpoint)/u,
           );
         }
       }
@@ -8396,7 +6952,7 @@ describe('hosted domain commands', () => {
 
       for (const testCase of cases) {
         assert.equal(
-          await runHostedDomainCommand('media', ['create', ...testCase.args]),
+          await runHostedDomainCommand('media', ['generate-video', ...testCase.args]),
           0,
         );
       }
@@ -8421,7 +6977,7 @@ describe('hosted domain commands', () => {
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-video',
             'video-seedance-2-5-text',
             '--prompt',
             'clip',
@@ -8433,7 +6989,7 @@ describe('hosted domain commands', () => {
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-video',
             'video-seedance-2-5-text',
             '--prompt',
             'clip',
@@ -8449,7 +7005,7 @@ describe('hosted domain commands', () => {
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-video',
             'video-seedance-2-5-reference',
             '--prompt',
             'clip',
@@ -8491,7 +7047,7 @@ describe('hosted domain commands', () => {
     try {
       // Agent supplies only the prompt — no resolution/duration.
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-video',
         'video-seedance-2-5-text',
         '--prompt',
         'a blue sticky note slides across a white desk',
@@ -8543,7 +7099,7 @@ describe('hosted domain commands', () => {
       // the request-json envelope is retired (registry default is true).
       assert.equal(
         await runHostedDomainCommand('media', [
-          'create',
+          'generate-video',
           'video-seedance-2-5-text',
           '--prompt',
           'silent clip',
@@ -8557,7 +7113,7 @@ describe('hosted domain commands', () => {
       // Bare presence keeps the published presence-equals-true grammar.
       assert.equal(
         await runHostedDomainCommand('media', [
-          'create',
+          'generate-video',
           'video-seedance-2-5-text',
           '--prompt',
           'audible clip',
@@ -8571,7 +7127,7 @@ describe('hosted domain commands', () => {
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-video',
             'video-seedance-2-5-text',
             '--prompt',
             'clip',
@@ -8586,7 +7142,7 @@ describe('hosted domain commands', () => {
     }
   });
 
-  it('rejects --request and --request-dimensions as unknown flags on the seedance create verb before any hosted call', async () => {
+  it('rejects --request and --request-dimensions as unknown flags on the seedance generate-video verb before any hosted call', async () => {
     // flags surface: runner-managed fields (requestDimensions & co.) have no flag
     // and there is no whole-body --request escape hatch anymore, so the agent has
     // no way to carry runner-managed input at all — both spellings must be
@@ -8606,7 +7162,7 @@ describe('hosted domain commands', () => {
         await assert.rejects(
           () =>
             runHostedDomainCommand('media', [
-              'create',
+              'generate-video',
               'video-seedance-2-5-text',
               '--prompt',
               'a blue sticky note slides across a white desk',
@@ -8614,7 +7170,7 @@ describe('hosted domain commands', () => {
               'agent-supplied',
             ]),
           new RegExp(
-            `Unknown option for media create: ${flag.replace(/[-]/gu, '[-]')}\\.`,
+            `Unknown option for media generate-video: ${flag.replace(/[-]/gu, '[-]')}\\.`,
             'u',
           ),
         );
@@ -8643,7 +7199,7 @@ describe('hosted domain commands', () => {
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-video',
             'video-seedance-2-5-text',
             '--prompt',
             'a cinematic product reveal',
@@ -8673,7 +7229,7 @@ describe('hosted domain commands', () => {
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-video',
             'video-seedance-2-5-text',
             '--prompt',
             'a cinematic product reveal',
@@ -8713,7 +7269,7 @@ describe('hosted domain commands', () => {
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-video',
         'video-seedance-2-5-text',
         '--prompt',
         'a cinematic product reveal',
@@ -8730,1168 +7286,7 @@ describe('hosted domain commands', () => {
     }
   });
 
-  it('submits normalized video-analysis intent without a provider payload', async () => {
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    let postedBody: unknown = null;
-    globalThis.fetch = async (input, init) => {
-      assert.equal(
-        String(input),
-        'https://postplus.test/api/postplus-cli/hosted/capability',
-      );
-      assert.equal(
-        new Headers(init?.headers).get('x-postplus-skill-name'),
-        'media-analysis',
-      );
-      postedBody = JSON.parse(String(init?.body));
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    };
-
-    try {
-      const result = await runHostedDomainCommand(
-        'media',
-        [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          'postplus-media://uploads/users/user_1/hosted-media/inputs/clip.mp4',
-        ],
-        {
-          auth: {
-            apiBaseUrl: 'https://postplus.test',
-            cliSessionToken: 'cli-session-token',
-          },
-        },
-      );
-      assert.deepEqual(result, { ok: true });
-      const body = postedBody as Record<string, unknown>;
-      assert.equal(body.capability, 'video-analysis');
-      assert.equal(body.operation, 'analyze');
-      assert.equal(body.modelKey, 'video-analysis');
-      assert.deepEqual(body.input, {
-        video:
-          'postplus-media://uploads/users/user_1/hosted-media/inputs/clip.mp4',
-      });
-      assert.match(
-        String(body.operationId),
-        /^postplus-cli:media:video-analysis:analyze:/u,
-      );
-      // The locked Web contract is strict — no provider request JSON or
-      // media-generation billing dimensions can be authored by the agent.
-      assert.equal(Object.hasOwn(body, 'requestDimensions'), false);
-      assert.equal(Object.hasOwn(body, 'endpointKey'), false);
-      assert.equal(Object.hasOwn(body, 'payload'), false);
-      assert.equal(Object.hasOwn(body, 'estimatedUsage'), false);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('reports obsolete bare video-analysis flags as unsupported before any hosted call', async () => {
-    const originalFetch = globalThis.fetch;
-    let fetchCalls = 0;
-    globalThis.fetch = async () => {
-      fetchCalls += 1;
-      return new Response('{}', {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    };
-
-    try {
-      await assert.rejects(
-        () =>
-          runHostedDomainCommand('media', [
-            'analyze',
-            'video-analysis', '--cloud',
-            '--video',
-            'postplus-media://uploads/users/user_1/hosted-media/inputs/clip.mp4',
-            '--wait',
-          ]),
-        /Unknown option for media analyze: --wait\./u,
-      );
-      assert.equal(fetchCalls, 0);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('submits a social video URL byte-for-byte without a local resolver or storage upload', async () => {
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const pageUrl = 'https://www.tiktok.com/@creator/video/7675141620601195789';
-    const originalFetch = globalThis.fetch;
-    const hostedBodies: Record<string, unknown>[] = [];
-    globalThis.fetch = async (input, init) => {
-      assert.equal(
-        String(input),
-        'https://postplus.test/api/postplus-cli/hosted/capability',
-      );
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      hostedBodies.push(body);
-      return new Response(
-        JSON.stringify({
-          output: {
-            data: {
-              elapsedMs: 0,
-              id: 'video-run-1',
-              markdown: '# Analysis',
-              progress: { elapsedMs: 0, stage: 'completed' },
-              stage: 'completed',
-              status: 'completed',
-            },
-          },
-        }),
-        {
-          headers: { 'content-type': 'application/json' },
-          status: 200,
-        },
-      );
-    };
-
-    try {
-      const result = await runHostedDomainCommand(
-        'media',
-        [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          pageUrl,
-        ],
-        {
-          auth: {
-            apiBaseUrl: 'https://postplus.test',
-            cliSessionToken: 'cli-session-token',
-          },
-        },
-      );
-      assert.deepEqual(result, '# Analysis');
-      assert.equal(hostedBodies.length, 1);
-      assert.equal(hostedBodies[0]?.capability, 'video-analysis');
-      assert.equal(hostedBodies[0]?.operation, 'analyze');
-      assert.deepEqual(hostedBodies[0]?.input, {
-        video: pageUrl,
-      });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  for (const disconnect of [false, true]) {
-    it(`analyzes a real local file through one upload and durable run${disconnect ? ', resuming a disconnected poll from its checkpoint' : ''}`, async () => {
-      await setLocalSession({
-        accountId: 'account_1',
-        apiBaseUrl: 'https://postplus.test',
-        cliSessionToken: 'private-local-session-token',
-        userId: 'user_1',
-        sessionExpiresAt: null,
-      });
-      const fixture = await tinyVideoFixture();
-      const localVideo = fixture.filePath;
-      const videoBytes = fixture.bytes;
-      const mediaReference =
-        'postplus-video://sealed-local-token/objects/postplus-video-00000000-0000-4000-8000-000000000006';
-      const signedUploadUrl =
-        'https://storage.googleapis.com/upload/storage/v1/b/postplus-test/o?uploadType=resumable&upload_id=private-upload-token';
-      const markdown =
-        '# Local analysis\n\n## Evidence\n\n00:00–00:01 Observable hook.\n\n## Limitations\n\nNo supported claim omitted.\n';
-      const originalFetch = globalThis.fetch;
-      const originalOut = process.stdout.write;
-      const originalErr = process.stderr.write;
-      const bodies: Record<string, unknown>[] = [];
-      let stdout = '';
-      let stderr = '';
-      let uploadCount = 0;
-      let completedPolls = 0;
-      let resumed = false;
-      let checkpointPath = '';
-      let sourceOperationId = '';
-      process.stdout.write = ((chunk: unknown) => {
-        stdout += String(chunk);
-        return true;
-      }) as typeof process.stdout.write;
-      process.stderr.write = ((chunk: unknown) => {
-        stderr += String(chunk);
-        return true;
-      }) as typeof process.stderr.write;
-      globalThis.fetch = async (url, init) => {
-        if (String(url) === signedUploadUrl) {
-          uploadCount++;
-          assert.equal(init?.method, 'PUT');
-          assert.equal(
-            new Headers(init?.headers).get('content-range'),
-            `bytes 0-${videoBytes.length - 1}/${videoBytes.length}`,
-          );
-          assert.equal(new Headers(init?.headers).has('x-goog-api-key'), false);
-          const chunks: Buffer[] = [];
-          for await (const chunk of init?.body as unknown as ReadStream) {
-            chunks.push(Buffer.from(chunk));
-          }
-          assert.deepEqual(Buffer.concat(chunks), videoBytes);
-          return Response.json({ name: 'postplus-video-00000000-0000-4000-8000-000000000006', bucket: 'postplus-test' });
-        }
-        assert.equal(
-          String(url),
-          'https://postplus.test/api/postplus-cli/hosted/capability',
-        );
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        bodies.push(body);
-        assert.notEqual(body.capability, 'media-file');
-        if (body.operation === 'prepare-upload') {
-          const input = body.input as {
-            metadata: { bytes: number; sha256: string; hasAudio: boolean };
-          };
-          assert.equal(input.metadata.bytes, videoBytes.length);
-          assert.equal(
-            input.metadata.sha256,
-            createHash('sha256').update(videoBytes).digest('hex'),
-          );
-          assert.equal(input.metadata.hasAudio, true);
-          sourceOperationId = String(body.operationId);
-          return Response.json({
-            output: {
-              uploadUrl: signedUploadUrl,
-              uploadProtocol: 'gcs-resumable-v1',
-              uploadToken: 'sealed-local-token',
-              expiresAt: Date.now() + 60_000,
-            },
-          });
-        }
-        assert.equal(body.capability, 'video-analysis');
-        if (body.operation === 'analyze') {
-          assert.equal(uploadCount, 1);
-          assert.deepEqual(body.input, {
-            video: mediaReference,
-          });
-          const directory = resolve(
-            process.env.POSTPLUS_CONFIG_DIR!,
-            'media-runs',
-          );
-          const files = await readdir(directory);
-          assert.equal(
-            files.length,
-            1,
-            'checkpoint must exist before analyze submit',
-          );
-          checkpointPath = resolve(directory, files[0]!);
-          assert.equal(body.operationId, sourceOperationId);
-          const checkpoint = JSON.parse(await readFile(checkpointPath, 'utf8'));
-          assert.deepEqual(
-            {
-              schemaVersion: checkpoint.schemaVersion,
-              accountId: checkpoint.accountId,
-              apiOrigin: checkpoint.apiOrigin,
-              capability: checkpoint.capability,
-              operationId: checkpoint.operationId,
-            },
-            {
-              schemaVersion: 1,
-              accountId: 'account_1',
-              apiOrigin: 'https://postplus.test',
-              capability: 'video-analysis',
-              operationId: sourceOperationId,
-            },
-          );
-          assert.equal(checkpoint.videoTransfer.phase, 'uploaded');
-          assert.equal(typeof checkpoint.videoTransfer.expiresAt, 'number');
-          assert.equal(checkpoint.analysisSubmissionAttempted, true);
-          assert.equal((await stat(checkpointPath)).mode & 0o777, 0o600);
-          return Response.json({
-            output: {
-              data: {
-                id: 'local-video-run',
-                status: 'accepted',
-                stage: 'resolving_source',
-                elapsedMs: 0,
-              },
-            },
-          });
-        }
-        assert.equal(body.operation, 'status');
-        assert.equal(body.handle, 'local-video-run');
-        assert.deepEqual(Object.keys(body).sort(), [
-          'capability',
-          'handle',
-          'operation',
-          'operationId',
-        ]);
-        const checkpoint = JSON.parse(await readFile(checkpointPath, 'utf8'));
-        assert.equal(checkpoint.operationId, sourceOperationId);
-        assert.equal(checkpoint.handle, 'local-video-run');
-        if (disconnect && !resumed)
-          throw new TypeError('fetch failed: local poll disconnected');
-        completedPolls++;
-        return Response.json({
-          output: {
-            data: {
-              id: 'local-video-run',
-              status: completedPolls < 3 ? 'running' : 'completed',
-              stage: completedPolls < 3 ? 'analyzing' : 'completed',
-              elapsedMs: completedPolls * 10,
-              markdown: completedPolls < 3 ? null : markdown,
-            },
-          },
-        });
-      };
-      try {
-        const command = [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          localVideo,
-          '--poll-interval-seconds',
-          '0.001',
-        ];
-        if (disconnect) {
-          await assert.rejects(
-            runHostedDomainCommand('media', command),
-            /local poll disconnected/u,
-          );
-          assert.equal(stdout, '');
-          // A new invocation only needs the saved identity: even removing the
-          // caller-local source cannot force a second upload or analyze submit.
-          await rm(localVideo);
-          resumed = true;
-          assert.equal(
-            await runHostedDomainCommand('media', [
-              'poll',
-              '--resume-from',
-              checkpointPath,
-              '--poll-interval-seconds',
-              '0.001',
-            ]),
-            0,
-          );
-        } else {
-          assert.equal(await runHostedDomainCommand('media', command), 0);
-        }
-        assert.equal(uploadCount, 1);
-        assert.equal(
-          bodies.filter((body) => body.operation === 'prepare-upload').length,
-          1,
-        );
-        assert.equal(
-          bodies.filter((body) => body.operation === 'analyze').length,
-          1,
-        );
-        assert.equal(
-          bodies.filter((body) => body.operation === 'status').length,
-          disconnect ? 7 : 3,
-        );
-        assert.equal(stdout, markdown);
-        assert.equal(stderr.match(/stage=analyzing/gu)?.length, 1);
-        assert.equal(stderr.match(/stage=completed/gu)?.length, 1);
-        assert.doesNotMatch(
-          stderr,
-          /private-local-session-token|private-upload-token|private local prompt/u,
-        );
-      } finally {
-        globalThis.fetch = originalFetch;
-        process.stdout.write = originalOut;
-        process.stderr.write = originalErr;
-      }
-    });
-  }
-
-  for (const mode of ['text', 'json', 'file', 'lost-ack'] as const) {
-    it(`real CLI local video uses prepare-upload → Google bytes → one analyze → Markdown (${mode})`, async () => {
-      const fixture = await tinyVideoFixture();
-      await setLocalSession({
-        accountId: 'account_1',
-        apiBaseUrl: 'https://postplus.test',
-        cliSessionToken: 'private-cli-session',
-        userId: 'user_1',
-        sessionExpiresAt: null,
-      });
-      const tracePath = resolve(
-        process.env.POSTPLUS_CONFIG_DIR!,
-        'transfer-trace.jsonl',
-      );
-      const reportPath = resolve(process.env.POSTPLUS_CONFIG_DIR!, 'report.md');
-      const markdown =
-        '# Requested video report\r\n\r\nA blue frame and a silent audio track.\n\n';
-      const stub = `import assert from 'node:assert/strict';
-import {appendFileSync,readFileSync,existsSync} from 'node:fs';
-const tracePath=${JSON.stringify(tracePath)}, expectedBytes=Buffer.from(${JSON.stringify(fixture.bytes.toString('base64'))},'base64');
-const log=event=>appendFileSync(tracePath,JSON.stringify(event)+'\\n');
-const history=()=>existsSync(tracePath)?readFileSync(tracePath,'utf8').trim().split('\\n').filter(Boolean).map(line=>JSON.parse(line)):[];
-const google='https://storage.googleapis.com/upload/storage/v1/b/postplus-test/o?uploadType=resumable&upload_id=scoped-cli';
-globalThis.fetch=async(url,init)=>{
- const headers=new Headers(init?.headers);assert.equal(headers.has('x-goog-api-key'),false);assert.equal(headers.has('x-google-api-key'),false);
- if(String(url)===google){
-  assert.equal(headers.has('authorization'),false);assert.equal(init.method,'PUT');assert.equal(headers.get('content-range'),'bytes 0-'+(expectedBytes.length-1)+'/'+expectedBytes.length);
-  const parts=[];for await(const part of init.body)parts.push(Buffer.from(part));assert.deepEqual(Buffer.concat(parts),expectedBytes);
-  log({stage:'upload',bytes:expectedBytes.length});return Response.json({name:'postplus-video-00000000-0000-4000-8000-000000000007',bucket:'postplus-test'});
- }
- assert.equal(String(url),'https://postplus.test/api/postplus-cli/hosted/capability');
- const body=JSON.parse(String(init.body));assert.equal(body.capability,'video-analysis');
- assert.ok(!JSON.stringify(body).includes('provider-key-must-not-leak'));
- if(body.operation==='prepare-upload'){
-  assert.equal(body.input.metadata.bytes,expectedBytes.length);assert.equal(body.input.metadata.hasVideo,true);assert.equal(body.input.metadata.hasAudio,true);
-  log({stage:'prepare',operationId:body.operationId});return Response.json({output:{uploadUrl:google,uploadProtocol:'gcs-resumable-v1',uploadToken:'sealed-cli-token',expiresAt:Date.now()+60000}});
- }
- const prepared=history().find(event=>event.stage==='prepare');
- if(body.operation==='analyze'){
-  assert.equal(body.operationId,prepared.operationId);assert.equal(body.input.video,'postplus-video://sealed-cli-token/objects/postplus-video-00000000-0000-4000-8000-000000000007');
-  assert.equal(Object.hasOwn(body.input,'prompt'),false);assert.ok(body.estimatedUsage.videoSeconds>0);
-  log({stage:'analyze',operationId:body.operationId});
-  if(${JSON.stringify(mode)}==='lost-ack')throw new TypeError('fetch failed: analysis ACK lost');
-  return Response.json({output:{data:{id:'cli-video-run',status:'accepted',stage:'processing_video',elapsedMs:1}}});
- }
- assert.equal(body.operation,'status');
- assert.ok(body.handle==='cli-video-run'||body.sourceOperationId===prepared.operationId);
- log({stage:'status',operationId:body.operationId,sourceOperationId:body.sourceOperationId});
- return Response.json({output:{data:{id:'cli-video-run',status:'completed',stage:'completed',elapsedMs:5,markdown:${JSON.stringify(markdown)}}}});
-};`;
-      const invocation = [
-        '--import',
-        `data:text/javascript,${encodeURIComponent(stub)}`,
-        'build/index.js',
-      ];
-      const env = {
-        ...process.env,
-        GEMINI_API_KEY: 'provider-key-must-not-leak',
-      };
-      const command = [
-        'media',
-        'analyze',
-        'video-analysis', '--cloud',
-        '--video',
-        fixture.filePath,
-        '--poll-interval-seconds',
-        '0.001',
-      ];
-      if (mode === 'json') command.push('--json');
-      if (mode === 'file' || mode === 'lost-ack')
-        command.push('--output', reportPath);
-      let result: { stdout: string; stderr: string };
-      if (mode === 'lost-ack') {
-        await writeFile(reportPath, 'previous report');
-        await assert.rejects(
-          execFileAsync(process.execPath, [...invocation, ...command], { env }),
-          (error) => {
-            const failure = error as {
-              code: number;
-              stdout: string;
-              stderr: string;
-            };
-            assert.equal(failure.code, 1);
-            assert.match(failure.stderr, /PostPlus could not reach the requested service/u);
-            assert.match(failure.stderr, /Check the same operation; do not resubmit/u);
-            return true;
-          },
-        );
-        assert.equal(await readFile(reportPath, 'utf8'), 'previous report');
-        const records = await readdir(
-          resolve(process.env.POSTPLUS_CONFIG_DIR!, 'media-runs'),
-        );
-        assert.equal(records.length, 1);
-        const pointer = resolve(
-          process.env.POSTPLUS_CONFIG_DIR!,
-          'media-runs',
-          records[0]!,
-        );
-        const checkpoint = JSON.parse(await readFile(pointer, 'utf8'));
-        assert.equal(checkpoint.analysisSubmissionAttempted, true);
-        assert.equal(checkpoint.videoTransfer.phase, 'uploaded');
-        assert.equal(typeof checkpoint.videoTransfer.expiresAt, 'number');
-        assert.equal((await stat(pointer)).mode & 0o777, 0o600);
-        // The resumed process only queries the original operation. No second upload or analysis.
-        await rm(fixture.filePath);
-        result = await execFileAsync(
-          process.execPath,
-          [
-            ...invocation,
-            'media',
-            'poll',
-            '--resume-from',
-            pointer,
-            '--output',
-            reportPath,
-            '--wait-seconds',
-            '0',
-          ],
-          { env },
-        );
-      } else
-        result = await execFileAsync(
-          process.execPath,
-          [...invocation, ...command],
-          { env },
-        );
-      const events = (await readFile(tracePath, 'utf8'))
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line));
-      assert.equal(
-        events.filter((event) => event.stage === 'prepare').length,
-        1,
-      );
-      assert.equal(
-        events.filter((event) => event.stage === 'upload').length,
-        1,
-      );
-      assert.equal(
-        events.filter((event) => event.stage === 'analyze').length,
-        1,
-      );
-      assert.equal(
-        events.filter((event) => event.stage === 'status').length,
-        1,
-      );
-      if (mode === 'file' || mode === 'lost-ack') {
-        assert.equal(result.stdout, '');
-        assert.equal(await readFile(reportPath, 'utf8'), markdown);
-      } else if (mode === 'json')
-        assert.equal(JSON.parse(result.stdout), markdown);
-      else assert.equal(result.stdout, markdown);
-      assert.match(result.stderr, /stage=completed/u);
-      assert.doesNotMatch(
-        result.stdout + result.stderr,
-        /provider-key-must-not-leak|sealed-cli-token|scoped-cli|private-cli-session/u,
-      );
-    });
-  }
-
-  it('real numeric upload expiry from the hosted contract blocks Google bytes before analysis', async () => {
-    const fixture = await tinyVideoFixture();
-    await setLocalSession({
-      accountId: 'account_1',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'private-cli-session',
-      userId: 'user_1',
-      sessionExpiresAt: null,
-    });
-    const originalFetch = globalThis.fetch;
-    let prepares = 0;
-    globalThis.fetch = async (url, init) => {
-      assert.equal(
-        String(url),
-        'https://postplus.test/api/postplus-cli/hosted/capability',
-      );
-      const body = JSON.parse(String(init?.body));
-      assert.equal(body.operation, 'prepare-upload');
-      prepares++;
-      return Response.json({
-        output: {
-          uploadUrl:
-            'https://storage.googleapis.com/upload/storage/v1/b/postplus-test/o?uploadType=resumable&upload_id=expired',
-          uploadProtocol: 'gcs-resumable-v1',
-          uploadToken: 'sealed-expired-token',
-          expiresAt: Date.now() - 1,
-        },
-      });
-    };
-    try {
-      await assert.rejects(
-        runHostedDomainCommand('media', [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          fixture.filePath,
-        ]),
-        /media_video_upload_session_expired/u,
-      );
-      assert.equal(prepares, 1);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('waits by default on the same video run id without resubmitting and returns canonical Markdown directly', async () => {
-    const originalFetch = globalThis.fetch;
-    const originalStderrWrite = process.stderr.write.bind(process.stderr);
-    const bodies: Record<string, unknown>[] = [];
-    let stderrText = '';
-    globalThis.fetch = async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      bodies.push(body);
-      const data =
-        body.operation === 'analyze'
-          ? {
-              elapsedMs: 5,
-              id: 'video-run-1',
-              markdown: null,
-              progress: { elapsedMs: 5, stage: 'resolving_source' },
-              stage: 'resolving_source',
-              status: 'accepted',
-            }
-          : {
-              elapsedMs: 70,
-              id: 'video-run-1',
-              markdown: '# Analysis\n\n00:00 Hook evidence.',
-              progress: { elapsedMs: 70, stage: 'completed' },
-              stage: 'completed',
-              status: 'completed',
-            };
-      return new Response(JSON.stringify({ output: { data } }), {
-        headers: { 'content-type': 'application/json' },
-        status: 200,
-      });
-    };
-    process.stderr.write = ((chunk: unknown) => {
-      stderrText += String(chunk);
-      return true;
-    }) as typeof process.stderr.write;
-
-    try {
-      const payload = (await runHostedDomainCommand(
-        'media',
-        [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          'https://cdn.example.com/video.mp4',
-          '--wait-seconds',
-          '0',
-        ],
-        {
-          auth: {
-            apiBaseUrl: 'https://postplus.test',
-            cliSessionToken: 'cli-session-token',
-          },
-        },
-      )) as string;
-
-      assert.equal(bodies.length, 2);
-      assert.equal(bodies[0]?.operation, 'analyze');
-      assert.equal(bodies[1]?.operation, 'status');
-      assert.equal(bodies[1]?.handle, 'video-run-1');
-      assert.equal('input' in bodies[1]!, false);
-      assert.equal('estimatedUsage' in bodies[1]!, false);
-      assert.equal('quoteConfirmationToken' in bodies[1]!, false);
-      assert.equal(payload, '# Analysis\n\n00:00 Hook evidence.');
-      assert.match(stderrText, /stage=resolving_source elapsed=5ms/u);
-      assert.match(stderrText, /stage=completed elapsed=70ms/u);
-      assert.equal(stderrText.match(/stage=resolving_source/gu)?.length, 1);
-    } finally {
-      globalThis.fetch = originalFetch;
-      process.stderr.write = originalStderrWrite;
-    }
-  });
-
-  it('labels estimated video billing separately without changing the complete Markdown', async () => {
-    const originalFetch = globalThis.fetch;
-    const originalStderrWrite = process.stderr.write.bind(process.stderr);
-    let stderrText = '';
-    let calls = 0;
-    const markdown = '# Analysis\n\n00:00–00:12 Complete saved report.\n';
-    globalThis.fetch = async () => {
-      calls++;
-      return Response.json({
-        billing: {
-          charged: true,
-          estimatedOnly: true,
-          finalizedCredits: 1.136,
-        },
-        output: {
-          data: {
-            id: 'estimated-run',
-            status: 'completed',
-            stage: 'completed',
-            markdown,
-          },
-        },
-      });
-    };
-    process.stderr.write = ((chunk: unknown) => {
-      stderrText += String(chunk);
-      return true;
-    }) as typeof process.stderr.write;
-    try {
-      const result = await runHostedDomainCommand(
-        'media',
-        [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          'https://cdn.example.com/video.mp4',
-        ],
-        {
-          auth: {
-            apiBaseUrl: 'https://postplus.test',
-            cliSessionToken: 'cli-session-token',
-          },
-        },
-      );
-      assert.equal(result, markdown);
-      assert.equal(calls, 1);
-      assert.equal(stderrText.match(/estimated settlement/gu)?.length, 1);
-      assert.match(stderrText, /1\.136 PostPlus credits/u);
-      assert.match(stderrText, /actual usage unconfirmed/u);
-      assert.doesNotMatch(stderrText, /result unconfirmed/u);
-    } finally {
-      globalThis.fetch = originalFetch;
-      process.stderr.write = originalStderrWrite;
-    }
-  });
-
-  for (const mode of [
-    'stdout',
-    'file',
-    'json',
-    'estimated',
-    'unknown-billing',
-  ] as const) {
-    it(`delivers a narrow completed report unchanged without imposing the retired quality gate (${mode})`, async () => {
-      await setLocalSession({
-        accountId: 'account_1',
-        apiBaseUrl: 'https://postplus.test',
-        cliSessionToken: 'cli-session-token',
-        userId: 'user_1',
-        sessionExpiresAt: null,
-      });
-      const fixture = mode === 'stdout' ? await tinyVideoFixture() : null;
-      const output = resolve(process.env.POSTPLUS_CONFIG_DIR!, 'original.md');
-      const markdown =
-        '# Requested opening only\r\n\r\nA hand lifts the cup.\n\n\n';
-      const originalFetch = globalThis.fetch,
-        originalOut = process.stdout.write,
-        originalErr = process.stderr.write;
-      let stdout = '',
-        stderr = '',
-        analyzeCalls = 0;
-      globalThis.fetch = async (_url, init) => {
-        const body = JSON.parse(String(init?.body));
-        if (body.operation === 'analyze') {
-          analyzeCalls++;
-          return Response.json({
-            output: {
-              data: {
-                id: 'narrow-run',
-                status: 'accepted',
-                stage: 'analyzing',
-              },
-            },
-          });
-        }
-        assert.equal(body.operation, 'status');
-        assert.equal(body.handle, 'narrow-run');
-        return Response.json({
-          billing:
-            mode === 'unknown-billing'
-              ? null
-              : {
-                  finalizedCredits: 0.35,
-                  estimatedOnly: mode === 'estimated',
-                  rawProviderSecret: 'never-project-this',
-                },
-          output: {
-            data: {
-              id: 'narrow-run',
-              status: 'completed',
-              stage: 'completed',
-              markdown,
-            },
-          },
-        });
-      };
-      if (fixture)
-        globalThis.fetch = withGoogleVideoUpload(globalThis.fetch, fixture);
-      process.stdout.write = ((chunk: unknown) => {
-        stdout += String(chunk);
-        return true;
-      }) as typeof process.stdout.write;
-      process.stderr.write = ((chunk: unknown) => {
-        stderr += String(chunk);
-        return true;
-      }) as typeof process.stderr.write;
-      try {
-        const args = fixture
-          ? [
-              'analyze',
-              'video-analysis', '--cloud',
-              '--video',
-              fixture.filePath,
-              '--wait-seconds',
-              '0',
-            ]
-          : [
-              'poll',
-              '--handle',
-              'narrow-run',
-              '--capability',
-              'video-analysis',
-            ];
-        if (mode === 'file') args.push('--output', output);
-        if (mode === 'json') args.push('--json');
-        assert.equal(await runHostedDomainCommand('media', args), 0);
-        assert.equal(analyzeCalls, fixture ? 1 : 0);
-        if (mode === 'file') {
-          assert.equal(await readFile(output, 'utf8'), markdown);
-          assert.equal(stdout, '');
-        } else if (mode === 'json') assert.equal(JSON.parse(stdout), markdown);
-        else assert.equal(stdout, markdown);
-        if (mode === 'estimated') {
-          assert.match(stderr, /0\.35 PostPlus credits/u);
-          assert.match(stderr, /actual usage unconfirmed/u);
-        }
-        if (mode === 'unknown-billing')
-          assert.doesNotMatch(stderr, /no charge|zero charge|0 credits/u);
-        assert.doesNotMatch(
-          stdout + stderr,
-          /quality_failed|time-coverage|never-project-this|rawProviderSecret/u,
-        );
-      } finally {
-        globalThis.fetch = originalFetch;
-        process.stdout.write = originalOut;
-        process.stderr.write = originalErr;
-      }
-    });
-  }
-
-  for (const fault of ['network', 'body', '429', '503'] as const) {
-    it(`recovers a ${fault} status fault without resubmitting video analysis`, async () => {
-      const originalFetch = globalThis.fetch;
-      const bodies: Record<string, unknown>[] = [];
-      globalThis.fetch = async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        bodies.push(body);
-        if (body.operation === 'analyze')
-          return Response.json({
-            output: { data: { id: 'same-run', status: 'accepted' } },
-          });
-        assert.equal(body.operation, 'status');
-        assert.equal(body.handle, 'same-run');
-        assert.equal(body.input, undefined);
-        if (bodies.length === 2) {
-          if (fault === 'network') throw new TypeError('fetch failed');
-          if (fault === 'body')
-            return new Response(
-              new ReadableStream({
-                start(controller) {
-                  controller.error(new TypeError('socket reset'));
-                },
-              }),
-            );
-          return Response.json(
-            {
-              code: 'temporary_status_fault',
-              message: 'Temporary status failure',
-            },
-            { status: Number(fault) },
-          );
-        }
-        return Response.json({
-          output: {
-            data: {
-              id: 'same-run',
-              status: 'completed',
-              markdown: '# Complete report',
-            },
-          },
-        });
-      };
-      try {
-        const result = await runHostedDomainCommand(
-          'media',
-          [
-            'analyze',
-            'video-analysis', '--cloud',
-            '--video',
-            'https://video.example/clip.mp4',
-            '--poll-interval-seconds',
-            '0.001',
-          ],
-          {
-            auth: {
-              apiBaseUrl: 'https://postplus.test',
-              cliSessionToken: 'token',
-            },
-          },
-        );
-        assert.equal(result, '# Complete report');
-        assert.equal(
-          bodies.filter((body) => body.operation === 'analyze').length,
-          1,
-        );
-        assert.equal(
-          bodies.filter((body) => body.operation === 'status').length,
-          2,
-        );
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    });
-  }
-
-  it('caps status recovery and preserves the original run identity on exhausted network errors', async () => {
-    const originalFetch = globalThis.fetch;
-    let submits = 0;
-    let polls = 0;
-    globalThis.fetch = async (_url, init) => {
-      const body = JSON.parse(String(init?.body));
-      if (body.operation === 'analyze') {
-        submits++;
-        return Response.json({
-          output: { data: { id: 'original-run', status: 'accepted' } },
-        });
-      }
-      polls++;
-      assert.equal(body.handle, 'original-run');
-      throw new TypeError('fetch failed');
-    };
-    try {
-      await assert.rejects(
-        runHostedDomainCommand(
-          'media',
-          [
-            'analyze',
-            'video-analysis', '--cloud',
-            '--video',
-            'https://video.example/clip.mp4',
-            '--hosted-operation-id',
-            'original-operation',
-            '--poll-interval-seconds',
-            '0.001',
-          ],
-          {
-            auth: {
-              apiBaseUrl: 'https://postplus.test',
-              cliSessionToken: 'token',
-            },
-          },
-        ),
-        (error: unknown) => {
-          assert.equal((error as { handle?: string }).handle, 'original-run');
-          assert.equal(
-            (error as { operationId?: string }).operationId,
-            'original-operation',
-          );
-          return true;
-        },
-      );
-      assert.equal(submits, 1);
-      assert.equal(polls, 4);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('does not retry permanent HTTP, TLS, redirect, or malformed successful status responses', async () => {
-    const originalFetch = globalThis.fetch;
-    for (const fault of [
-      '400',
-      '401',
-      '403',
-      '404',
-      '426',
-      '501',
-      'tls',
-      'redirect',
-      'json',
-      'business-refusal',
-      'invalid-header',
-    ]) {
-      let calls = 0;
-      globalThis.fetch = async () => {
-        calls++;
-        if (fault === 'tls')
-          throw new TypeError('fetch failed', {
-            cause: Object.assign(new Error('certificate expired'), {
-              code: 'CERT_HAS_EXPIRED',
-            }),
-          });
-        if (fault === 'redirect')
-          return new Response(null, {
-            status: 302,
-            headers: { location: 'https://private.example/?token=secret' },
-          });
-        if (fault === 'json') return new Response('{invalid');
-        return Response.json(
-          {
-            code: 'not_retryable',
-            message: 'Cannot query this task.',
-            ...(fault === 'business-refusal' ? { retryable: false } : {}),
-          },
-          { status: fault === 'business-refusal' ? 503 : Number(fault) },
-        );
-      };
-      try {
-        await assert.rejects(
-          runHostedDomainCommand(
-            'media',
-            [
-              'poll',
-              '--handle',
-              'same-run',
-              '--capability',
-              'video-analysis',
-              '--poll-interval-seconds',
-              '0.001',
-            ],
-            {
-              auth: {
-                apiBaseUrl: 'https://postplus.test',
-                cliSessionToken:
-                  fault === 'invalid-header' ? 'invalid\nheader' : 'token',
-              },
-            },
-          ),
-        );
-        assert.equal(calls, fault === 'invalid-header' ? 0 : 1, fault);
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    }
-  });
-
-  it('recovers a non-JSON gateway failure but does not retry a single-shot poll', async () => {
-    const originalFetch = globalThis.fetch;
-    for (const singleShot of [false, true]) {
-      let calls = 0;
-      globalThis.fetch = async () =>
-        ++calls === 1
-          ? new Response('<html>gateway error</html>', { status: 502 })
-          : Response.json({
-              output: {
-                data: {
-                  id: 'same-run',
-                  status: 'completed',
-                  markdown: '# Report',
-                },
-              },
-            });
-      try {
-        const result = runHostedDomainCommand(
-          'media',
-          [
-            'poll',
-            '--handle',
-            'same-run',
-            '--capability',
-            'video-analysis',
-            '--poll-interval-seconds',
-            '0.001',
-            '--wait-seconds',
-            singleShot ? '0' : '1',
-          ],
-          {
-            auth: {
-              apiBaseUrl: 'https://postplus.test',
-              cliSessionToken: 'token',
-            },
-          },
-        );
-        if (singleShot) {
-          await assert.rejects(result);
-          assert.equal(calls, 1);
-        } else {
-          assert.equal(await result, '# Report');
-          assert.equal(calls, 2);
-        }
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    }
-  });
-
-  it('does not ignore Retry-After or poll again when the wait budget cannot admit it', async () => {
-    const originalFetch = globalThis.fetch;
-    let calls = 0;
-    globalThis.fetch = async () => {
-      calls++;
-      return Response.json(
-        { message: 'Rate limited' },
-        { status: 429, headers: { 'retry-after': '120' } },
-      );
-    };
-    try {
-      await assert.rejects(
-        runHostedDomainCommand(
-          'media',
-          [
-            'poll',
-            '--handle',
-            'same-run',
-            '--capability',
-            'video-analysis',
-            '--wait-seconds',
-            '0.1',
-          ],
-          {
-            auth: {
-              apiBaseUrl: 'https://postplus.test',
-              cliSessionToken: 'token',
-            },
-          },
-        ),
-      );
-      assert.equal(calls, 1);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('shares the media polling deadline with a slow 401 session refresh and does not requery', async () => {
-    await setLocalSession({
-      accountId: 'account_1',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'token',
-      userId: 'user_1',
-      sessionExpiresAt: null,
-    });
-    const originalFetch = globalThis.fetch;
-    let polls = 0;
-    let refreshes = 0;
-    globalThis.fetch = async (url, init) => {
-      if (String(url).endsWith('/auth/refresh')) {
-        refreshes++;
-        assert.ok(init?.signal);
-        return new Promise<Response>((_resolve, reject) => {
-          init.signal!.addEventListener(
-            'abort',
-            () => reject(init.signal!.reason),
-            { once: true },
-          );
-        });
-      }
-      polls++;
-      return Response.json({ message: 'Session expired' }, { status: 401 });
-    };
-    const keepAlive = setTimeout(() => undefined, 2000);
-    try {
-      await assert.rejects(
-        runHostedDomainCommand('media', [
-          'poll',
-          '--handle',
-          'same-run',
-          '--capability',
-          'video-analysis',
-          '--wait-seconds',
-          '0.1',
-        ]),
-        /Timeout|timeout|aborted/iu,
-      );
-      assert.equal(refreshes, 1);
-      assert.equal(polls, 1);
-    } finally {
-      clearTimeout(keepAlive);
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  for (const capability of ['video-analysis', 'media-generation'] as const) {
+  for (const capability of ['media-generation'] as const) {
     it(`${capability}: persists identity before lost submit ACK and recovers without a second submission`, async () => {
       await setLocalSession({
         accountId: 'account_1',
@@ -9900,7 +7295,6 @@ globalThis.fetch=async(url,init)=>{
         userId: 'user_1',
         sessionExpiresAt: null,
       });
-      const localFixture = await tinyVideoFixture();
       const originalFetch = globalThis.fetch;
       const originalOut = process.stdout.write;
       const originalErr = process.stderr.write;
@@ -9926,21 +7320,15 @@ globalThis.fetch=async(url,init)=>{
           assert.equal(saved.operationId, originalOperation);
           assert.equal(saved.capability, capability);
           assert.equal(saved.accountId, 'account_1');
-          if (capability === 'video-analysis') {
-            assert.equal(saved.analysisSubmissionAttempted, true);
-            assert.equal(saved.videoRequest.source, localFixture.filePath);
-            assert.equal(saved.videoTransfer.phase, 'uploaded');
-            assert.equal((await stat(checkpointPath)).mode & 0o777, 0o600);
-          } else
-            assert.deepEqual(Object.keys(saved).sort(), [
-              'accountId',
-              'apiOrigin',
-              'capability',
-              'generationRequest',
-              'generationSubmissionAttempted',
-              'operationId',
-              'schemaVersion',
-            ]);
+          assert.deepEqual(Object.keys(saved).sort(), [
+            'accountId',
+            'apiOrigin',
+            'capability',
+            'generationRequest',
+            'generationSubmissionAttempted',
+            'operationId',
+            'schemaVersion',
+          ]);
           assert.doesNotMatch(text, /private-session-token|GEMINI_API_KEY/u);
           throw new TypeError('fetch failed: submit ACK lost');
         }
@@ -9961,27 +7349,14 @@ globalThis.fetch=async(url,init)=>{
           },
         });
       };
-      if (capability === 'video-analysis')
-        globalThis.fetch = withGoogleVideoUpload(
-          globalThis.fetch,
-          localFixture,
-        );
       try {
-        const command =
-          capability === 'video-analysis'
-            ? [
-                'analyze',
-                'video-analysis', '--cloud',
-                '--video',
-                localFixture.filePath,
-              ]
-            : [
-                'create',
-                'image-gpt-image-2-text',
-                '--prompt',
-                'secret prompt',
-                '--wait',
-              ];
+        const command = [
+          'generate-image',
+          'image-gpt-image-2-text',
+          '--prompt',
+          'secret prompt',
+          '--wait',
+        ];
         await assert.rejects(
           runHostedDomainCommand('media', command),
           /fetch failed/u,
@@ -10034,7 +7409,7 @@ globalThis.fetch=async(url,init)=>{
     try {
       await assert.rejects(
         runHostedDomainCommand('media', [
-          'create',
+          'generate-image',
           'image-gpt-image-2-text',
           '--prompt',
           'test',
@@ -10060,7 +7435,7 @@ globalThis.fetch=async(url,init)=>{
       schemaVersion: 1,
       accountId: 'account_1',
       apiOrigin: 'https://postplus.test',
-      capability: 'video-analysis',
+      capability: 'media-generation',
       operationId: 'original-operation',
     };
     const originalFetch = globalThis.fetch;
@@ -10180,7 +7555,7 @@ globalThis.fetch=async(url,init)=>{
         '--handle',
         'run_1',
         '--capability',
-        'video-analysis',
+        'media-generation',
       ]),
       (error: unknown) => {
         const result = error as {
@@ -10216,7 +7591,7 @@ globalThis.fetch=async(url,init)=>{
         '--handle',
         'run_1',
         '--capability',
-        'video-analysis',
+        'media-generation',
         '--json',
       ]),
       (error: unknown) => {
@@ -10252,7 +7627,7 @@ globalThis.fetch=async(url,init)=>{
       schemaVersion: 1,
       accountId: 'account_1',
       apiOrigin: 'https://postplus.test',
-      capability: 'video-analysis',
+      capability: 'media-generation',
       operationId,
       handle: runId,
     });
@@ -10295,10 +7670,10 @@ globalThis.fetch=async(url,init)=>{
         }) + '\\n');
         assert.equal(String(url), 'https://postplus.test/api/postplus-cli/hosted/capability');
         assert.equal(init?.method, 'POST');
-        assert.match(body.operationId, /^postplus-cli:media:video-analysis:status:/u);
+        assert.match(body.operationId, /^postplus-cli:media:media-generation:status:/u);
         const { operationId: statusRequestId, ...locator } = body;
         assert.deepEqual(locator, {
-          capability: 'video-analysis', operation: 'status',
+          capability: 'media-generation', operation: 'status',
           handle: ${JSON.stringify(runId)},
         });
         return Response.json(${JSON.stringify(response)});
@@ -10326,7 +7701,7 @@ globalThis.fetch=async(url,init)=>{
           assert.equal(result.code, 1);
           assert.match(
             result.stderr,
-            /stage=downloading_source elapsed=300321ms/u,
+            /stage=downloading_source/u,
           );
           assert.doesNotMatch(
             result.stdout + result.stderr,
@@ -10371,11 +7746,11 @@ globalThis.fetch=async(url,init)=>{
     for (const call of calls) {
       assert.match(
         call.body.operationId,
-        /^postplus-cli:media:video-analysis:status:/u,
+        /^postplus-cli:media:media-generation:status:/u,
       );
       const { operationId: _statusRequestId, ...locator } = call.body;
       assert.deepEqual(locator, {
-        capability: 'video-analysis',
+        capability: 'media-generation',
         operation: 'status',
         handle: runId,
       });
@@ -10387,139 +7762,6 @@ globalThis.fetch=async(url,init)=>{
       0,
     );
   });
-
-  for (const immediate of [false, true]) {
-    it(`keeps output and follows only terminal advice when video analysis expires ${immediate ? 'on submit' : 'after acceptance'}`, async () => {
-      await setLocalSession({
-        accountId: 'account_1',
-        apiBaseUrl: 'https://postplus.test',
-        cliSessionToken: 'token',
-        userId: 'user_1',
-        sessionExpiresAt: null,
-      });
-      const requestDir = await mkdtemp(
-        resolve(tmpdir(), 'postplus-expired-submit-'),
-      );
-      tempDirs.push(requestDir);
-      const outputPath = resolve(requestDir, 'report.md');
-      const existingOutput =
-        'Existing report must not be replaced by an error.';
-      await writeFile(outputPath, existingOutput);
-      const localFixture = await tinyVideoFixture();
-      const originalFetch = globalThis.fetch;
-      const originalOut = process.stdout.write;
-      const originalErr = process.stderr.write;
-      let stdout = '';
-      let stderr = '';
-      let pendingOutput = existingOutput;
-      const bodies: Record<string, unknown>[] = [];
-      process.stdout.write = ((chunk: unknown) => {
-        stdout += String(chunk);
-        return true;
-      }) as typeof process.stdout.write;
-      process.stderr.write = ((chunk: unknown) => {
-        stderr += String(chunk);
-        return true;
-      }) as typeof process.stderr.write;
-      const userAction =
-        'Start a new task; this task expired before analysis and was not charged.';
-      globalThis.fetch = async (url, init) => {
-        assert.equal(
-          String(url),
-          'https://postplus.test/api/postplus-cli/hosted/capability',
-        );
-        const body = JSON.parse(String(init?.body));
-        bodies.push(body);
-        if (body.operation === 'analyze' && !immediate) {
-          return Response.json({
-            output: {
-              data: {
-                id: 'expired-submit-run',
-                status: 'accepted',
-                stage: 'resolving_source',
-                elapsedMs: 0,
-              },
-            },
-          });
-        }
-        assert.equal(body.operation, immediate ? 'analyze' : 'status');
-        if (!immediate) {
-          assert.equal(body.handle, 'expired-submit-run');
-          pendingOutput = await readFile(outputPath, 'utf8');
-        }
-        // Earlier pending output may correctly teach recovery. Only feedback
-        // after observing the terminal response must defer to its userAction.
-        stderr = '';
-        return Response.json({
-          output: {
-            data: {
-              id: 'expired-submit-run',
-              status: 'expired',
-              stage: 'downloading_source',
-              elapsedMs: 300321,
-              billingState: 'not_reserved',
-              charged: false,
-              markdown: null,
-              error: {
-                code: 'video_analysis_expired_before_inference',
-                stage: 'downloading_source',
-                retryable: true,
-                userAction,
-              },
-            },
-          },
-        });
-      };
-      globalThis.fetch = withGoogleVideoUpload(globalThis.fetch, localFixture);
-      try {
-        assert.equal(
-          await runHostedDomainCommand('media', [
-            'analyze',
-            'video-analysis', '--cloud',
-            '--video',
-            localFixture.filePath,
-            '--output',
-            outputPath,
-          ]),
-          1,
-        );
-        assert.equal(stdout, '');
-        assert.ok(stderr.includes(userAction));
-        assert.doesNotMatch(stderr, /Resume|do not resubmit/u);
-        assert.match(stderr, /Task record: postplus media poll/u);
-        assert.match(stderr, /stage=downloading_source elapsed=300321ms/u);
-        assert.equal(await readFile(outputPath, 'utf8'), pendingOutput);
-        assert.equal(
-          bodies.filter((body) => body.operation === 'analyze').length,
-          1,
-        );
-        assert.equal(
-          bodies.filter((body) => body.operation === 'status').length,
-          immediate ? 0 : 1,
-        );
-        const checkpoints = await readdir(
-          resolve(process.env.POSTPLUS_CONFIG_DIR!, 'media-runs'),
-        );
-        assert.equal(checkpoints.length, 1);
-        const checkpoint = JSON.parse(
-          await readFile(
-            resolve(
-              process.env.POSTPLUS_CONFIG_DIR!,
-              'media-runs',
-              checkpoints[0]!,
-            ),
-            'utf8',
-          ),
-        );
-        assert.equal(checkpoint.operationId, bodies[0]?.operationId);
-        assert.equal(checkpoint.handle, 'expired-submit-run');
-      } finally {
-        globalThis.fetch = originalFetch;
-        process.stdout.write = originalOut;
-        process.stderr.write = originalErr;
-      }
-    });
-  }
 
   it('uses neutral record advice for a terminal shared media-generation checkpoint without losing its output', async () => {
     await setLocalSession({
@@ -10628,7 +7870,7 @@ globalThis.fetch=async(url,init)=>{
     try {
       await assert.rejects(
         runHostedDomainCommand('media', [
-          'create',
+          'generate-image',
           'image-gpt-image-2-text',
           '--prompt',
           'test',
@@ -10667,379 +7909,6 @@ globalThis.fetch=async(url,init)=>{
       globalThis.fetch = originalFetch;
       process.stdout.write = originalOut;
       process.stderr.write = originalErr;
-    }
-  });
-
-  it('does not report a completed video task without Markdown as success', async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async () =>
-      Response.json({
-        output: { data: { id: 'run_1', status: 'completed', markdown: null } },
-      });
-    try {
-      await assert.rejects(
-        runHostedDomainCommand(
-          'media',
-          ['poll', '--handle', 'run_1', '--capability', 'video-analysis'],
-          {
-            auth: {
-              apiBaseUrl: 'https://postplus.test',
-              cliSessionToken: 'token',
-            },
-          },
-        ),
-        /video_analysis_result_incomplete.*do not resubmit/su,
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('checkpoints video analysis before a network disconnect and resumes in a new invocation with only status reads', async () => {
-    const requestDir = await mkdtemp(
-      resolve(tmpdir(), 'postplus-video-resume-'),
-    );
-    tempDirs.push(requestDir);
-    const outputPath = resolve(requestDir, 'analysis.md');
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-    const localFixture = await tinyVideoFixture();
-    const originalFetch = globalThis.fetch;
-    const originalStderrWrite = process.stderr.write;
-    const bodies: Record<string, unknown>[] = [];
-    let stderrText = '';
-    let resumed = false;
-    let resumedPolls = 0;
-    const markdown = '# Analysis\n\n00:00 Complete observable evidence.\n';
-    process.stderr.write = ((chunk: unknown) => {
-      stderrText += String(chunk);
-      return true;
-    }) as typeof process.stderr.write;
-    globalThis.fetch = async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      bodies.push(body);
-      if (body.operation === 'analyze') {
-        assert.equal(bodies.length, 1, 'never resubmit a disconnected run');
-        return Response.json({
-          output: {
-            data: {
-              id: 'video-resume-1',
-              status: 'accepted',
-              stage: 'resolving_source',
-              elapsedMs: 0,
-            },
-          },
-        });
-      }
-      assert.equal(body.handle, 'video-resume-1');
-      assert.equal(body.capability, 'video-analysis');
-      assert.deepEqual(Object.keys(body).sort(), [
-        'capability',
-        'handle',
-        'operation',
-        'operationId',
-      ]);
-      // This runs before the very first status request can fail.
-      const checkpoint = JSON.parse(await readFile(outputPath, 'utf8'));
-      assert.equal(checkpoint.id, 'video-resume-1');
-      assert.equal(checkpoint.operationId, bodies[0]?.operationId);
-      assert.match(
-        stderrText,
-        /Resume: postplus media poll --handle 'video-resume-1' --capability video-analysis/u,
-      );
-      if (!resumed) throw new TypeError('fetch failed: disconnected');
-      resumedPolls += 1;
-      return Response.json({
-        output: {
-          data: {
-            id: 'video-resume-1',
-            status: resumedPolls < 3 ? 'running' : 'completed',
-            stage: resumedPolls < 3 ? 'analyzing' : 'completed',
-            elapsedMs: resumedPolls * 10,
-            markdown: resumedPolls < 3 ? null : markdown,
-          },
-        },
-      });
-    };
-    globalThis.fetch = withGoogleVideoUpload(globalThis.fetch, localFixture);
-    try {
-      await assert.rejects(
-        runHostedDomainCommand('media', [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          localFixture.filePath,
-          '--output',
-          outputPath,
-        ]),
-        /disconnected/u,
-      );
-      const checkpointText = await readFile(outputPath, 'utf8');
-      assert.doesNotMatch(
-        checkpointText + stderrText,
-        /private-source|private prompt|cli-session-token/u,
-      );
-      assert.match(
-        stderrText,
-        /operationId=postplus-cli:media:video-analysis:analyze:/u,
-      );
-      resumed = true;
-      assert.equal(
-        await runHostedDomainCommand('media', [
-          'poll',
-          '--handle',
-          'video-resume-1',
-          '--capability',
-          'video-analysis',
-          '--poll-interval-seconds',
-          '0.001',
-          '--output',
-          outputPath,
-        ]),
-        0,
-      );
-      assert.equal(
-        bodies.filter((body) => body.operation === 'analyze').length,
-        1,
-      );
-      assert.equal(resumedPolls, 3);
-      assert.equal(stderrText.match(/stage=analyzing/gu)?.length, 1);
-      assert.equal(stderrText.match(/stage=completed/gu)?.length, 1);
-      assert.equal(await readFile(outputPath, 'utf8'), markdown);
-    } finally {
-      globalThis.fetch = originalFetch;
-      process.stderr.write = originalStderrWrite;
-    }
-  });
-
-  it('prints video recovery before polling without an output file and preserves an existing checkpoint on a poll product error', async () => {
-    const requestDir = await mkdtemp(
-      resolve(tmpdir(), 'postplus-video-poll-error-'),
-    );
-    tempDirs.push(requestDir);
-    const outputPath = resolve(requestDir, 'analysis.md');
-    const checkpoint = JSON.stringify({
-      id: 'video-poll-1',
-      operationId: 'original-operation',
-    });
-    await writeFile(outputPath, checkpoint);
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-    const localFixture = await tinyVideoFixture();
-    const originalFetch = globalThis.fetch;
-    const originalStderrWrite = process.stderr.write;
-    let stderrText = '';
-    process.stderr.write = ((chunk: unknown) => {
-      stderrText += String(chunk);
-      return true;
-    }) as typeof process.stderr.write;
-    globalThis.fetch = async (_input, init) => {
-      const body = JSON.parse(String(init?.body));
-      if (body.operation === 'analyze')
-        return Response.json({
-          output: {
-            data: {
-              id: 'video-poll-1',
-              status: 'accepted',
-              stage: 'resolving_source',
-              elapsedMs: 0,
-            },
-          },
-        });
-      assert.match(
-        stderrText,
-        /Resume: postplus media poll --handle 'video-poll-1'/u,
-      );
-      return Response.json(
-        {
-          code: 'status_unavailable',
-          error: 'Status temporarily unavailable.',
-        },
-        { status: 503 },
-      );
-    };
-    globalThis.fetch = withGoogleVideoUpload(globalThis.fetch, localFixture);
-    try {
-      assert.equal(
-        await runHostedDomainCommand('media', [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          localFixture.filePath,
-        ]),
-        1,
-      );
-      assert.equal(
-        await runHostedDomainCommand('media', [
-          'poll',
-          '--handle',
-          'video-poll-1',
-          '--capability',
-          'video-analysis',
-          '--output',
-          outputPath,
-        ]),
-        1,
-      );
-      assert.equal(await readFile(outputPath, 'utf8'), checkpoint);
-      assert.match(
-        stderrText,
-        /Resume the same run: postplus media poll --handle 'video-poll-1'/u,
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-      process.stderr.write = originalStderrWrite;
-    }
-  });
-
-  it('attaches the accepted video run identity to hosted-lib network errors', async () => {
-    const originalFetch = globalThis.fetch;
-    let submitOperationId: unknown;
-    globalThis.fetch = async (_input, init) => {
-      const body = JSON.parse(String(init?.body));
-      if (body.operation === 'analyze') {
-        submitOperationId = body.operationId;
-        return Response.json({
-          output: { data: { id: 'video-lib-1', status: 'accepted' } },
-        });
-      }
-      throw new TypeError('fetch failed: disconnected');
-    };
-    try {
-      await assert.rejects(
-        runHostedDomainCommand(
-          'media',
-          [
-            'analyze',
-            'video-analysis', '--cloud',
-            '--video',
-            'https://example.com/video.mp4',
-          ],
-          {
-            auth: {
-              apiBaseUrl: 'https://postplus.test',
-              cliSessionToken: 'cli-session-token',
-            },
-          },
-        ),
-        (error: unknown) => {
-          assert.ok(error instanceof Error);
-          assert.equal(
-            (error as Error & { handle: string }).handle,
-            'video-lib-1',
-          );
-          assert.equal(
-            (error as Error & { operationId: string }).operationId,
-            submitOperationId,
-          );
-          return true;
-        },
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('media analyze forwards --video-seconds as estimatedUsage.videoSeconds', async () => {
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    let postedBody: unknown = null;
-    globalThis.fetch = async (_input, init) => {
-      postedBody = JSON.parse(String(init?.body));
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    };
-
-    try {
-      const result = await runHostedDomainCommand(
-        'media',
-        [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          'postplus-media://uploads/users/user_1/hosted-media/inputs/clip.mp4',
-          '--video-seconds',
-          '30',
-        ],
-        {
-          auth: {
-            apiBaseUrl: 'https://postplus.test',
-            cliSessionToken: 'cli-session-token',
-          },
-        },
-      );
-      assert.deepEqual(result, { ok: true });
-      const body = postedBody as Record<string, unknown>;
-      // Restores the video-analysis routing reachability the retired ffprobe runner
-      // had: the caller-supplied duration reaches the Web routing/preflight boundary.
-      assert.deepEqual(body.estimatedUsage, { videoSeconds: 30 });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('media analyze fast-fails on a non-positive --video-seconds before any hosted call', async () => {
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-
-    const originalFetch = globalThis.fetch;
-    let fetchCalls = 0;
-    globalThis.fetch = async () => {
-      fetchCalls += 1;
-      return new Response('{}', {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    };
-
-    try {
-      await assert.rejects(
-        () =>
-          runHostedDomainCommand('media', [
-            'analyze',
-            'video-analysis', '--cloud',
-            '--video',
-            'postplus-media://uploads/users/user_1/hosted-media/inputs/clip.mp4',
-            '--video-seconds',
-            '0',
-          ]),
-        /--video-seconds must be a positive number/u,
-      );
-      assert.equal(fetchCalls, 0);
-    } finally {
-      globalThis.fetch = originalFetch;
     }
   });
 
@@ -11119,7 +7988,7 @@ globalThis.fetch=async(url,init)=>{
     };
 
     try {
-      const result = await runMediaFileCommand([
+      const result = await runHostedDomainCommand('media', [
         'upload',
         '--input-file',
         videoPath,
@@ -11181,7 +8050,7 @@ globalThis.fetch=async(url,init)=>{
     try {
       await assert.rejects(
         () =>
-          runMediaFileCommand([
+          runHostedDomainCommand('media', [
             'upload',
             '--input-file',
             imagePath,
@@ -11242,7 +8111,7 @@ globalThis.fetch=async(url,init)=>{
     }) as typeof process.stdout.write;
 
     try {
-      const result = await runMediaFileCommand([
+      const result = await runHostedDomainCommand('media', [
         'download',
         '--reference',
         mediaReference,
@@ -11285,7 +8154,7 @@ globalThis.fetch=async(url,init)=>{
       });
     try {
       await assert.rejects(
-        runMediaFileCommand([
+        runHostedDomainCommand('media', [
           'download',
           '--url',
           'https://download.test/source',
@@ -11323,7 +8192,7 @@ globalThis.fetch=async(url,init)=>{
     try {
       await assert.rejects(
         () =>
-          runMediaFileCommand([
+          runHostedDomainCommand('media', [
             'download',
             '--url',
             'https://download.test/failing-clip',
@@ -11373,7 +8242,7 @@ globalThis.fetch=async(url,init)=>{
     try {
       await assert.rejects(
         () =>
-          runMediaFileCommand([
+          runHostedDomainCommand('media', [
             'download',
             '--url',
             signedUrl,
@@ -11438,7 +8307,7 @@ globalThis.fetch=async(url,init)=>{
     try {
       await assert.rejects(
         () =>
-          runMediaFileCommand([
+          runHostedDomainCommand('media', [
             'download',
             '--reference',
             mediaReference,
@@ -11504,7 +8373,7 @@ globalThis.fetch=async(url,init)=>{
     }) as typeof process.stderr.write;
 
     try {
-      const result = await runMediaFileCommand([
+      const result = await runHostedDomainCommand('media', [
         'download',
         '--reference',
         mediaReference,
@@ -11546,7 +8415,7 @@ globalThis.fetch=async(url,init)=>{
     try {
       await assert.rejects(
         () =>
-          runMediaFileCommand([
+          runHostedDomainCommand('media', [
             'download',
             '--url',
             signedUrl,
@@ -11593,7 +8462,7 @@ globalThis.fetch=async(url,init)=>{
     };
 
     try {
-      const result = await runMediaFileCommand([
+      const result = await runHostedDomainCommand('media', [
         'download',
         '--url',
         'https://download.test/private/start?token=secret-start',
@@ -11618,7 +8487,7 @@ globalThis.fetch=async(url,init)=>{
       };
       await assert.rejects(
         () =>
-          runMediaFileCommand([
+          runHostedDomainCommand('media', [
             'download',
             '--url',
             'https://download.test/private/start?token=secret-start',
@@ -11661,7 +8530,7 @@ globalThis.fetch=async(url,init)=>{
     try {
       await assert.rejects(
         () =>
-          runMediaFileCommand([
+          runHostedDomainCommand('media', [
             'download',
             '--url',
             'https://download.test/private/start?token=secret-start',
@@ -11724,7 +8593,7 @@ globalThis.fetch=async(url,init)=>{
 
     try {
       await assert.rejects(() =>
-        runMediaFileCommand([
+        runHostedDomainCommand('media', [
           'download',
           '--url',
           'https://storage.test/private/object.png?token=request-secret',
@@ -11794,7 +8663,7 @@ globalThis.fetch=async(url,init)=>{
     };
 
     try {
-      const result = await runMediaFileCommand([
+      const result = await runHostedDomainCommand('media', [
         'upload',
         '--input-file',
         videoPath,
@@ -11840,7 +8709,7 @@ globalThis.fetch=async(url,init)=>{
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-image',
         'image-gpt-image-2-text',
         '--prompt',
         'a calm vertical product hero shot',
@@ -11891,7 +8760,7 @@ globalThis.fetch=async(url,init)=>{
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-image',
         'image-gpt-image-2-edit',
         '--prompt',
         'recolor the jacket to navy',
@@ -11974,7 +8843,7 @@ globalThis.fetch=async(url,init)=>{
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-image',
         'image-gpt-image-2-edit',
         '--prompt',
         'recolor the jacket to navy',
@@ -12058,7 +8927,7 @@ globalThis.fetch=async(url,init)=>{
     };
 
     const command = [
-      'create',
+      'generate-image',
       'image-gpt-image-2-edit',
       '--prompt',
       'keep both references',
@@ -12161,7 +9030,7 @@ globalThis.fetch=async(url,init)=>{
     };
 
     const command = [
-      'create',
+      'generate-image',
       'image-gpt-image-2-edit',
       '--prompt',
       'combine the references',
@@ -12210,7 +9079,7 @@ globalThis.fetch=async(url,init)=>{
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-image',
             'image-gpt-image-2-edit',
             '--prompt',
             'test',
@@ -12222,7 +9091,7 @@ globalThis.fetch=async(url,init)=>{
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-video',
             'video-seedance-2-5-reference',
             '--prompt',
             'hello',
@@ -12262,7 +9131,7 @@ globalThis.fetch=async(url,init)=>{
         await assert.rejects(
           () =>
             runHostedDomainCommand('media', [
-              'create',
+              'generate-image',
               'image-gpt-image-2-edit',
               '--prompt',
               'recolor the jacket to navy',
@@ -12306,7 +9175,7 @@ globalThis.fetch=async(url,init)=>{
         'data:image/png;base64,aGk=',
       ];
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-image',
         'image-gpt-image-2-edit',
         '--prompt',
         'recolor the jacket to navy',
@@ -12346,7 +9215,7 @@ globalThis.fetch=async(url,init)=>{
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-image',
         'image-nano-banana-pro-edit-1k',
         '--prompt',
         'reframe the product photo',
@@ -12365,7 +9234,7 @@ globalThis.fetch=async(url,init)=>{
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-image',
             'image-nano-banana-pro-edit-1k',
             '--prompt',
             'reframe the product photo',
@@ -12398,7 +9267,7 @@ globalThis.fetch=async(url,init)=>{
         await assert.rejects(
           () =>
             runHostedDomainCommand('media', [
-              'create',
+              'generate-image',
               'image-gpt-image-2-text',
               '--prompt',
               'a hero shot',
@@ -12406,7 +9275,7 @@ globalThis.fetch=async(url,init)=>{
               'agent-supplied',
             ]),
           new RegExp(
-            `Unknown option for media create: ${assetFlag.replace(/[-]/gu, '[-]')}`,
+            `Unknown option for media generate-image: ${assetFlag.replace(/[-]/gu, '[-]')}`,
             'u',
           ),
         );
@@ -12434,7 +9303,7 @@ globalThis.fetch=async(url,init)=>{
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-image',
             'image-gpt-image-2-text',
             '--prompt',
             'a hero shot',
@@ -12446,7 +9315,7 @@ globalThis.fetch=async(url,init)=>{
             error instanceof Error ? error.message : String(error);
           assert.match(
             message,
-            /^Unknown option for media create: --reference-image\. Endpoint image-gpt-image-2-text does not accept it; it is supported by: /u,
+            /^Unknown option for media generate-image: --reference-image\. Endpoint image-gpt-image-2-text does not accept it; it is supported by: /u,
           );
           assert.match(message, /image-gpt-image-2-edit/u);
           assert.doesNotMatch(
@@ -12461,7 +9330,7 @@ globalThis.fetch=async(url,init)=>{
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-image',
             'image-gpt-image-2-text',
             '--prompt',
             'a hero shot',
@@ -12473,7 +9342,7 @@ globalThis.fetch=async(url,init)=>{
             error instanceof Error ? error.message : String(error);
           assert.equal(
             message,
-            'Unknown option for media create: --refrence-image.',
+            'Unknown option for media generate-image: --refrence-image.',
           );
           return true;
         },
@@ -12499,7 +9368,7 @@ globalThis.fetch=async(url,init)=>{
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-image',
             'image-gpt-image-2-text',
             '--prompt',
             'a hero shot',
@@ -12511,7 +9380,7 @@ globalThis.fetch=async(url,init)=>{
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-image',
             'image-nano-banana-2-text',
             '--prompt',
             'a hero shot',
@@ -12556,7 +9425,7 @@ globalThis.fetch=async(url,init)=>{
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'create',
+        'generate-image',
         'image-gpt-image-2-text',
         '--prompt',
         'a hero shot',
@@ -12611,12 +9480,10 @@ globalThis.fetch=async(url,init)=>{
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'transcribe',
-        'transcription',
-        '--audio',
-        'https://example.com/a.mp3',
-        '--duration-seconds',
-        '30',
+        'generate-image',
+        'image-gpt-image-2-text',
+        '--prompt',
+        'a calm hero shot',
         '--output',
         outputPath,
       ]);
@@ -12682,12 +9549,10 @@ globalThis.fetch=async(url,init)=>{
 
     try {
       const result = await runHostedDomainCommand('media', [
-        'transcribe',
-        'transcription',
-        '--audio',
-        'https://example.com/a.mp3',
-        '--duration-seconds',
-        '30',
+        'generate-image',
+        'image-gpt-image-2-text',
+        '--prompt',
+        'a calm hero shot',
         '--output',
         outputPath,
       ]);
@@ -12732,7 +9597,7 @@ globalThis.fetch=async(url,init)=>{
           runHostedRequest({
             domain: 'media',
             args: [
-              'create',
+              'generate-video',
               'video-seedance-2-5-text',
               '--prompt',
               'unsafe action',
@@ -12784,7 +9649,7 @@ globalThis.fetch=async(url,init)=>{
       await assert.rejects(
         () =>
           runHostedDomainCommand('media', [
-            'create',
+            'generate-image',
             'image-gpt-image-2-text',
             '--prompt',
             'test',
@@ -12801,550 +9666,6 @@ globalThis.fetch=async(url,init)=>{
     }
   });
 
-  it('reuses an existing owned media read URL without uploading a new PostPlus Storage object', async () => {
-    const fixture = await tinyVideoFixture();
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-    const source =
-      'postplus-media://uploads/user_1/hosted-media/outputs/clip.mp4';
-    const originalFetch = globalThis.fetch;
-    let reads = 0;
-    const upload = withGoogleVideoUpload(async (_url, init) => {
-      assert.equal(JSON.parse(String(init?.body)).operation, 'analyze');
-      return Response.json({
-        output: {
-          data: {
-            id: 'owned-run',
-            status: 'completed',
-            markdown: 'Owned video.\n',
-          },
-        },
-      });
-    }, fixture);
-    globalThis.fetch = async (url, init) => {
-      if (String(url) === 'https://download.test/existing.mp4')
-        return new Response(fixture.bytes);
-      if (
-        String(url) ===
-        'https://postplus.test/api/postplus-cli/hosted/capability'
-      ) {
-        const body = JSON.parse(String(init?.body));
-        if (body.capability === 'media-file') {
-          assert.equal(body.operation, 'create-read-url');
-          assert.deepEqual(body.file, { mediaReference: source });
-          reads++;
-          return Response.json({
-            output: { signedUrl: 'https://download.test/existing.mp4' },
-          });
-        }
-      }
-      return upload(url, init);
-    };
-    try {
-      assert.equal(
-        await runHostedDomainCommand('media', [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          source,
-          '--output',
-          resolve(fixture.filePath, '..', 'owned.md'),
-        ]),
-        0,
-      );
-      assert.equal(reads, 1);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('prepares a local video as readable evidence without authentication or hosted requests', async () => {
-    const fixture = await tinyVideoFixture();
-    const originalFetch = globalThis.fetch;
-    const originalLog = console.log;
-    let result:
-      | { kind: string; filePath: string; metadata: { hasAudio: boolean } }
-      | undefined;
-    globalThis.fetch = async () =>
-      assert.fail('local evidence requires no hosted call');
-    console.log = (value: string) => {
-      result = JSON.parse(value);
-    };
-    try {
-      assert.equal(
-        await runHostedDomainCommand('media', [
-          'prepare',
-          '--source',
-          fixture.filePath,
-        ]),
-        0,
-      );
-      assert.equal(result?.kind, 'video');
-      assert.equal(result?.filePath, fixture.filePath);
-      assert.equal(result?.metadata.hasAudio, true);
-      assert.deepEqual(await readFile(fixture.filePath), fixture.bytes);
-    } finally {
-      globalThis.fetch = originalFetch;
-      console.log = originalLog;
-    }
-  });
-
-  it('writes a structured prepare-upload failure to output while preserving the private recovery checkpoint', async () => {
-    const fixture = await tinyVideoFixture();
-    await setLocalSession({
-      accountId: 'account_1',
-      accountName: 'Account',
-      apiBaseUrl: 'https://postplus.test',
-      cliSessionToken: 'cli-session-token',
-      sessionExpiresAt: null,
-      userEmail: 'agent@example.com',
-      userId: 'user_1',
-    });
-    const outputPath = resolve(fixture.filePath, '..', 'upload-failure.json');
-    const originalFetch = globalThis.fetch;
-    const operations: string[] = [];
-    globalThis.fetch = async (url, init) => {
-      assert.equal(
-        String(url),
-        'https://postplus.test/api/postplus-cli/hosted/capability',
-      );
-      const body = JSON.parse(String(init?.body));
-      operations.push(body.operation);
-      assert.equal(
-        body.operation,
-        'prepare-upload',
-        'failure must not upload bytes or submit analysis',
-      );
-      return Response.json(
-        {
-          code: 'video_analysis_upload_invalid',
-          error: 'Upload metadata was rejected.',
-          operationId: body.operationId,
-          stage: 'uploading_to_provider',
-          retryable: false,
-          userAction: 'Correct the upload metadata before retrying.',
-        },
-        { status: 400 },
-      );
-    };
-    try {
-      assert.equal(
-        await runHostedDomainCommand('media', [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          fixture.filePath,
-          '--output',
-          outputPath,
-          '--hosted-operation-id',
-          'upload-rejected-operation',
-        ]),
-        1,
-      );
-      const output = JSON.parse(await readFile(outputPath, 'utf8'));
-      assert.equal(output.error.code, 'video_analysis_upload_invalid');
-      assert.equal(output.error.operationId, 'upload-rejected-operation');
-      assert.equal(output.error.stage, 'uploading_to_provider');
-      assert.equal(
-        output.error.userAction,
-        'Correct the upload metadata before retrying.',
-      );
-      const directory = resolve(process.env.POSTPLUS_CONFIG_DIR!, 'media-runs');
-      const files = await readdir(directory);
-      assert.equal(files.length, 1);
-      const checkpointPath = resolve(directory, files[0]!);
-      const checkpoint = JSON.parse(await readFile(checkpointPath, 'utf8'));
-      assert.equal(checkpoint.operationId, 'upload-rejected-operation');
-      assert.equal(checkpoint.videoTransfer.phase, 'upload-preparing');
-      assert.equal(checkpoint.videoTransfer.filePath, fixture.filePath);
-      assert.equal(checkpoint.analysisSubmissionAttempted, undefined);
-      assert.equal((await stat(checkpointPath)).mode & 0o777, 0o600);
-      assert.ok(!('videoTransfer' in output));
-      assert.deepEqual(operations, ['prepare-upload']);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  for (const code of [
-    'video_analysis_quote_unavailable',
-    'video_analysis_upload_invalid',
-  ]) {
-    it(`pre-admission ${code} can resume the same uploaded file`, async () => {
-      const fixture = await tinyVideoFixture();
-      await setLocalSession({
-        accountId: 'account_1',
-        accountName: 'Account',
-        apiBaseUrl: 'https://postplus.test',
-        cliSessionToken: 'cli-session-token',
-        sessionExpiresAt: null,
-        userEmail: 'agent@example.com',
-        userId: 'user_1',
-      });
-      const originalFetch = globalThis.fetch;
-      const outputPath = resolve(fixture.filePath, '..', 'count-report.md');
-      let submissions = 0;
-      globalThis.fetch = withGoogleVideoUpload(async (_url, init) => {
-        const body = JSON.parse(String(init?.body));
-        assert.equal(body.operation, 'analyze');
-        submissions++;
-        if (submissions === 1)
-          return Response.json(
-            {
-              code,
-              analysisSubmissionRejected: true,
-              error: 'Input count failed before analysis.',
-            },
-            { status: 502 },
-          );
-        return Response.json({
-          output: {
-            data: {
-              id: 'count-run',
-              status: 'completed',
-              markdown: 'Counted report.\n',
-            },
-          },
-        });
-      }, fixture);
-      const args = [
-        'analyze',
-        'video-analysis', '--cloud',
-        '--video',
-        fixture.filePath,
-        '--output',
-        outputPath,
-        '--hosted-operation-id',
-        'operation-1',
-      ];
-      try {
-        assert.equal(await runHostedDomainCommand('media', args), 1);
-        assert.equal(await runHostedDomainCommand('media', args), 0);
-        assert.equal(submissions, 2);
-        assert.equal(await readFile(outputPath, 'utf8'), 'Counted report.\n');
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    });
-  }
-
-  for (const rejection of [
-    'postplus_cli_cloud_release_in_progress',
-    'postplus_client_upgrade_required',
-    'unknown-json-503',
-    'unknown-html-503',
-  ]) {
-    it(`video recovery preserves submission certainty after ${rejection}`, async () => {
-      const fixture = await tinyVideoFixture();
-      await setLocalSession({
-        accountId: 'account_1',
-        apiBaseUrl: 'https://postplus.test',
-        cliSessionToken: 'cli-session-token',
-        sessionExpiresAt: null,
-        userId: 'user_1',
-      });
-      const originalFetch = globalThis.fetch;
-      const outputPath = resolve(
-        fixture.filePath,
-        '..',
-        'compatibility-report.md',
-      );
-      const rejectedBeforeExecution = !rejection.startsWith('unknown-');
-      const operations: string[] = [];
-      let executions = 0;
-      let statusGuardReturned = false;
-      globalThis.fetch = withGoogleVideoUpload(async (_url, init) => {
-        const body = JSON.parse(String(init?.body));
-        operations.push(body.operation);
-        if (body.operation === 'analyze') {
-          assert.equal(body.operationId, 'compatibility-operation');
-          if (operations.length === 1) {
-            if (rejection === 'unknown-html-503')
-              return new Response('<html>Service unavailable</html>', {
-                status: 503,
-              });
-            return Response.json(
-              {
-                code: rejection,
-                // The wording alone must never prove pre-execution rejection.
-                error:
-                  'PostPlus Cloud is updating. Please retry in about one minute.',
-              },
-              {
-                status:
-                  rejection === 'postplus_client_upgrade_required' ? 426 : 503,
-              },
-            );
-          }
-          assert.equal(
-            rejectedBeforeExecution,
-            true,
-            'unknown outcomes must not resubmit',
-          );
-          executions++;
-        } else {
-          assert.equal(body.operation, 'status');
-          assert.equal(body.sourceOperationId, 'compatibility-operation');
-          assert.equal(rejectedBeforeExecution, false);
-          if (!statusGuardReturned) {
-            statusGuardReturned = true;
-            return Response.json(
-              {
-                code: 'postplus_cli_cloud_release_in_progress',
-              },
-              { status: 503 },
-            );
-          }
-        }
-        return Response.json({
-          output: {
-            data: {
-              id: 'compatibility-run',
-              status: 'completed',
-              markdown: 'Recovered report.\n',
-            },
-          },
-        });
-      }, fixture);
-      try {
-        const firstCall = runHostedDomainCommand('media', [
-          'analyze',
-          'video-analysis', '--cloud',
-          '--video',
-          fixture.filePath,
-          '--output',
-          outputPath,
-          '--hosted-operation-id',
-          'compatibility-operation',
-        ]);
-        if (rejectedBeforeExecution || rejection === 'unknown-html-503')
-          await assert.rejects(firstCall);
-        else assert.equal(await firstCall, 1);
-        const directory = resolve(
-          process.env.POSTPLUS_CONFIG_DIR!,
-          'media-runs',
-        );
-        const checkpointPath = resolve(
-          directory,
-          (await readdir(directory))[0]!,
-        );
-        const checkpoint = JSON.parse(await readFile(checkpointPath, 'utf8'));
-        assert.equal(checkpoint.operationId, 'compatibility-operation');
-        assert.equal(
-          checkpoint.analysisSubmissionAttempted,
-          rejectedBeforeExecution ? undefined : true,
-        );
-        assert.equal(checkpoint.videoTransfer.phase, 'uploaded');
-        const resume = [
-          'poll',
-          '--resume-from',
-          checkpointPath,
-          '--wait-seconds',
-          '0',
-          '--output',
-          outputPath,
-        ];
-        if (!rejectedBeforeExecution) {
-          await assert.rejects(
-            () => runHostedDomainCommand('media', resume),
-            /Cloud is updating/u,
-          );
-          assert.equal(
-            JSON.parse(await readFile(checkpointPath, 'utf8'))
-              .analysisSubmissionAttempted,
-            true,
-            'a compatibility rejection of status cannot prove the original submit was rejected',
-          );
-        }
-        assert.equal(await runHostedDomainCommand('media', resume), 0);
-        assert.deepEqual(
-          operations,
-          rejectedBeforeExecution
-            ? ['analyze', 'analyze']
-            : ['analyze', 'status', 'status'],
-        );
-        assert.equal(executions, rejectedBeforeExecution ? 1 : 0);
-        assert.equal(await readFile(outputPath, 'utf8'), 'Recovered report.\n');
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    });
-  }
-
-  for (const phase of ['resolve-source', 'prepare-upload'] as const) {
-    for (const knownRejection of [true, false]) {
-      it(`video ${phase} recovery distinguishes compatibility rejection from unknown 503: ${knownRejection}`, async () => {
-        const fixture = await tinyVideoFixture();
-        await setLocalSession({
-          accountId: 'account_1',
-          apiBaseUrl: 'https://postplus.test',
-          cliSessionToken: 'cli-session-token',
-          sessionExpiresAt: null,
-          userId: 'user_1',
-        });
-        const originalFetch = globalThis.fetch;
-        const operations: string[] = [];
-        let rejected = 0;
-        const rejectionCount = phase === 'prepare-upload' ? 2 : 1;
-        const outputPath = resolve(fixture.filePath, '..', 'transfer-guard.md');
-        const source =
-          phase === 'resolve-source'
-            ? 'https://www.tiktok.com/@example/video/123'
-            : fixture.filePath;
-        const upload = withGoogleVideoUpload(async (_url, init) => {
-          const body = JSON.parse(String(init?.body));
-          assert.equal(body.operation, 'analyze');
-          return Response.json({
-            output: {
-              data: {
-                id: 'transfer-guard-run',
-                status: 'completed',
-                markdown: 'Transfer recovered.\n',
-              },
-            },
-          });
-        }, fixture);
-        globalThis.fetch = async (url, init) => {
-          if (String(url) === 'https://download.test/source.mp4')
-            return new Response(fixture.bytes, {
-              headers: { 'content-type': 'video/mp4' },
-            });
-          if (
-            String(url) ===
-            'https://postplus.test/api/postplus-cli/hosted/capability'
-          ) {
-            const body = JSON.parse(String(init?.body));
-            operations.push(body.operation);
-            assert.equal(body.operationId, 'transfer-guard-operation');
-            if (body.operation === phase && rejected < rejectionCount) {
-              rejected++;
-              return Response.json(
-                {
-                  code: knownRejection
-                    ? 'postplus_cli_cloud_release_in_progress'
-                    : 'unknown_gateway_failure',
-                  error:
-                    'PostPlus Cloud is updating. Please retry in about one minute.',
-                },
-                { status: 503 },
-              );
-            }
-            if (['resolve-source', 'source-status'].includes(body.operation))
-              return Response.json({
-                output: {
-                  status: 'completed',
-                  source: {
-                    kind: 'video',
-                    videoCandidates: [
-                      { url: 'https://download.test/source.mp4' },
-                    ],
-                  },
-                },
-              });
-          }
-          return upload(url, init);
-        };
-        try {
-          let command = [
-            'analyze',
-            'video-analysis', '--cloud',
-            '--video',
-            source,
-            '--hosted-operation-id',
-            'transfer-guard-operation',
-            '--output',
-            outputPath,
-          ];
-          let checkpointPath = '';
-          for (let attempt = 1; attempt <= rejectionCount; attempt++) {
-            if (knownRejection)
-              await assert.rejects(
-                () => runHostedDomainCommand('media', command),
-                /Cloud is updating/u,
-              );
-            else
-              assert.equal(await runHostedDomainCommand('media', command), 1);
-            const directory = resolve(
-              process.env.POSTPLUS_CONFIG_DIR!,
-              'media-runs',
-            );
-            checkpointPath = resolve(directory, (await readdir(directory))[0]!);
-            const checkpoint = JSON.parse(
-              await readFile(checkpointPath, 'utf8'),
-            );
-            assert.equal(checkpoint.operationId, 'transfer-guard-operation');
-            assert.equal(checkpoint.analysisSubmissionAttempted, undefined);
-            if (phase === 'resolve-source')
-              assert.equal(
-                checkpoint.videoTransfer.sourceSubmissionAttempted,
-                knownRejection ? undefined : true,
-              );
-            else
-              assert.equal(
-                checkpoint.videoTransfer.uploadPreparationAttempts ?? 0,
-                knownRejection ? 0 : attempt,
-              );
-            command = [
-              'poll',
-              '--resume-from',
-              checkpointPath,
-              '--wait-seconds',
-              '0',
-              '--output',
-              outputPath,
-            ];
-          }
-          if (phase === 'prepare-upload' && !knownRejection) {
-            await assert.rejects(() =>
-              runHostedDomainCommand('media', command),
-            );
-            assert.deepEqual(
-              operations,
-              ['prepare-upload', 'prepare-upload'],
-              'unknown preparation outcomes keep their bounded allowance',
-            );
-            const checkpoint = JSON.parse(
-              await readFile(checkpointPath, 'utf8'),
-            );
-            assert.equal(checkpoint.videoTransfer.uploadPreparationAttempts, 2);
-            assert.equal(checkpoint.videoTransfer.uploadToken, undefined);
-          } else {
-            assert.equal(await runHostedDomainCommand('media', command), 0);
-            assert.deepEqual(
-              operations,
-              phase === 'resolve-source'
-                ? [
-                    'resolve-source',
-                    knownRejection ? 'resolve-source' : 'source-status',
-                    'prepare-upload',
-                    'analyze',
-                  ]
-                : [
-                    'prepare-upload',
-                    'prepare-upload',
-                    'prepare-upload',
-                    'analyze',
-                  ],
-            );
-            assert.equal(
-              await readFile(outputPath, 'utf8'),
-              'Transfer recovered.\n',
-            );
-          }
-        } finally {
-          globalThis.fetch = originalFetch;
-        }
-      });
-    }
-  }
-
 });
 
 describe('automatic existing-credit execution contract', () => {
@@ -13354,8 +9675,7 @@ describe('automatic existing-credit execution contract', () => {
     globalThis.fetch = async () => { requests++; throw new Error('must not submit'); };
     try {
       for (const args of [
-        ['create', 'video-seedance-2-5-text', '--prompt', 'demo', '--resolution', '720p', '--duration', '5'],
-        ['analyze', 'video-analysis', '--cloud', '--video', 'https://example.com/video.mp4'],
+        ['generate-video', 'video-seedance-2-5-text', '--prompt', 'demo', '--resolution', '720p', '--duration', '5'],
       ]) {
         await assert.rejects(runHostedRequest({ domain: 'media', args: [...args, '--quote-confirmation-token', 'retired'], auth: {apiBaseUrl: 'https://postplus.test', cliSessionToken: 'token'} }), /Unknown option.*quote-confirmation-token/u);
       }
@@ -13378,7 +9698,7 @@ describe('automatic existing-credit execution contract', () => {
 
 describe('account read-only commands', () => {
   for (const command of [
-    { name: 'balance', run: () => fetchHostedBalance() },
+    { name: 'account', run: () => fetchHostedAccountStatus() },
     {
       name: 'runs list',
       run: () =>
@@ -13460,7 +9780,7 @@ describe('account read-only commands', () => {
             }),
             { status: 503 },
           );
-        await assert.rejects(fetchHostedBalance(), (error) => {
+        await assert.rejects(fetchHostedAccountStatus(), (error) => {
           assert.ok(error instanceof Error);
           assert.equal(
             error instanceof PostPlusClientUpgradeRequiredError,
@@ -13510,23 +9830,29 @@ describe('account read-only commands', () => {
     };
 
     try {
-      const report = await fetchHostedBalance();
+      const report = await fetchHostedAccountStatus();
       assert.equal(
         requestedUrl,
-        'https://postplus.test/api/postplus-cli/hosted/balance',
+        'https://postplus.test/api/postplus-cli/hosted/account',
       );
-      // A balance read is a pure GET — it must never POST (no reserve, no ledger).
+      // An account read is a pure GET — it must never POST (no reserve, no ledger).
       assert.equal(requestedMethod, 'GET');
       assert.deepEqual(report, {
         accountId: 'account_1',
         accountType: 'team',
         accountName: 'Acme',
+        accountSlug: null,
+        subscriptionStatus: 'active',
+        subscriptionTier: null,
+        cliAccessGranted: null,
+        accessReason: null,
         availableCredits: 42,
         reservedCredits: 1.5,
-        subscriptionStatus: 'active',
+        upgradeUrl: null,
+        topUpUrl: null,
       });
-      const human = formatHostedBalanceReport(report);
-      assert.match(human, /Available credits: 42/u);
+      const human = formatHostedAccountReport(report);
+      assert.match(human, /Top-Up available credits: 42/u);
       assert.match(human, /Reserved \(in-flight\): 1\.5 credits/u);
       assert.match(human, /Acme \(team\)/u);
       assert.match(human, /Subscription: active/u);
@@ -13535,7 +9861,7 @@ describe('account read-only commands', () => {
     }
   });
 
-  it('surfaces a hosted balance error message verbatim', async () => {
+  it('surfaces a hosted account error message verbatim', async () => {
     await setLocalSession({
       accountId: 'account_1',
       accountName: 'Acme',
@@ -13559,7 +9885,7 @@ describe('account read-only commands', () => {
 
     try {
       await assert.rejects(
-        () => fetchHostedBalance(),
+        () => fetchHostedAccountStatus(),
         (error: unknown) =>
           error instanceof Error && /invalid or expired/u.test(error.message),
       );
@@ -13735,7 +10061,7 @@ describe('account read-only commands', () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input) => {
       const url = String(input);
-      if (url.includes('/hosted/balance')) {
+      if (url.includes('/hosted/account')) {
         return new Response(
           JSON.stringify({
             accountId: 'account_1',
@@ -13790,10 +10116,10 @@ describe('account read-only commands', () => {
     };
 
     try {
-      const balance = await captureJsonStdout(() =>
-        runBalanceCommand(['--json']),
+      const account = await captureJsonStdout(() =>
+        runAccountCommand(['--json']),
       );
-      assert.equal((balance as { accountId: string }).accountId, 'account_1');
+      assert.equal((account as { accountId: string }).accountId, 'account_1');
 
       const runsList = await captureJsonStdout(() =>
         runRunsCommand(['list', '--json']),
@@ -13946,7 +10272,7 @@ describe('hosted lib / bin request parity', () => {
 
   type ParityCase = {
     name: string;
-    domain: 'media' | 'research' | 'media-file';
+    domain: 'media';
     // Tokens AFTER the domain, shared by both paths EXCEPT the request source.
     baseArgs: string[];
     // request-json surfaces: the injected object (lib) / written file (bin).
@@ -13955,10 +10281,10 @@ describe('hosted lib / bin request parity', () => {
 
   const CASES: ParityCase[] = [
     {
-      name: 'media create (flags surface) image-gpt-image-2-text',
+      name: 'media generate-image (flags surface) image-gpt-image-2-text',
       domain: 'media',
       baseArgs: [
-        'create',
+        'generate-image',
         'image-gpt-image-2-text',
         '--prompt',
         'a hero shot',
@@ -13971,10 +10297,10 @@ describe('hosted lib / bin request parity', () => {
       ],
     },
     {
-      name: 'media create (flags surface) video-seedance-2-5-text',
+      name: 'media generate-video (flags surface) video-seedance-2-5-text',
       domain: 'media',
       baseArgs: [
-        'create',
+        'generate-video',
         'video-seedance-2-5-text',
         '--prompt',
         'a blue sticky note slides across a white desk',
@@ -13984,22 +10310,6 @@ describe('hosted lib / bin request parity', () => {
         '5',
         '--aspect-ratio',
         '9:16',
-        '--hosted-operation-id',
-        PARITY_OP_ID,
-      ],
-    },
-    {
-      name: 'research run google-trends-fast',
-      domain: 'research',
-      baseArgs: [
-        'run',
-        'google-trends-fast',
-        '--query',
-        'portable blender',
-        '--country',
-        'US',
-        '--time-range',
-        'today 12-m',
         '--hosted-operation-id',
         PARITY_OP_ID,
       ],
@@ -14021,18 +10331,9 @@ describe('hosted lib / bin request parity', () => {
         await writeFile(requestPath, JSON.stringify(parityCase.requestJson));
         binArgs.push('--request', requestPath);
       }
-      if (parityCase.domain === 'research') {
-        const outputDir = await mkdtemp(
-          resolve(tmpdir(), 'postplus-cli-parity-output-'),
-        );
-        tempDirs.push(outputDir);
-        binArgs.push('--output', resolve(outputDir, 'result.json'));
-      }
 
       const binRequest = await captureSingleHostedRequest(() =>
-        parityCase.domain === 'media-file'
-          ? runMediaFileCommand(binArgs)
-          : runHostedDomainCommand(parityCase.domain, binArgs),
+        runHostedDomainCommand(parityCase.domain, binArgs),
       );
 
       // LIB path: same args (minus the --request file), inject requestJson +
@@ -14106,7 +10407,7 @@ describe('hosted lib / bin request parity', () => {
       const payload = await runHostedRequest({
         domain: 'media',
         args: [
-          'create',
+          'generate-video',
           'video-seedance-2-5-text',
           '--prompt',
           'parity payload',
@@ -14184,7 +10485,7 @@ describe('hosted lib / bin request parity', () => {
           runHostedRequest({
             domain: 'media',
             args: [
-              'create',
+              'generate-video',
               'video-seedance-2-5-text',
               '--prompt',
               'parity error',
@@ -14470,7 +10771,7 @@ describe('hosted media transfer', () => {
     try {
       await assert.rejects(
         () =>
-          runMediaFileCommand([
+          runHostedDomainCommand('media', [
             'download',
             '--url',
             'https://download.test/resumable-clip',
@@ -14487,7 +10788,7 @@ describe('hosted media transfer', () => {
         },
       );
 
-      const result = await runMediaFileCommand([
+      const result = await runHostedDomainCommand('media', [
         'download',
         '--url',
         'https://download.test/resumable-clip',
@@ -14521,123 +10822,5 @@ it('diagnostic help works offline and gives usable recovery help in text and JSO
     const { stdout } = await execFileAsync(process.execPath,
       ['build/index.js', command, '--help', '--json']);
     assert.equal(JSON.parse(stdout).command, `postplus ${command}`);
-  }
-});
-
-describe('studio commands', () => {
-  it('documents bundled public Local Studio in CLI help', async () => {
-    const { stdout: mainHelp } = await execFileAsync(process.execPath, [
-      'build/index.js', 'help',
-    ]);
-    assert.match(
-      mainHelp,
-      /postplus studio init\|open\|status\s+Open bundled Local Studio/,
-    );
-
-    const { stdout: studioHelp } = await execFileAsync(process.execPath, [
-      'build/index.js', 'help', 'studio',
-    ]);
-    assert.match(studioHelp, /public local workspace/);
-    assert.match(studioHelp, /bundled local dashboard/);
-    assert.doesNotMatch(studioHelp, /POSTPLUS_STUDIO_RUNTIME_ROOT/);
-
-    const { stdout: openHelp } = await execFileAsync(process.execPath, [
-      'build/index.js', 'studio', 'open', '--help',
-    ]);
-    assert.equal(openHelp, studioHelp);
-  });
-
-  it('opens Studio with the bundled public runtime', async () => {
-    const studioWorkdir = await mkdtemp(
-      resolve(tmpdir(), 'postplus-studio-open-'),
-    );
-    tempDirs.push(studioWorkdir);
-    const entrypointUrl = pathToFileURL(
-      resolve(process.cwd(), 'build/index.js'),
-    ).href;
-    const script = [
-      "process.chdir('/');",
-      `process.argv = ["node", "postplus", "studio", "open", "--workdir", ${JSON.stringify(studioWorkdir)}, "--no-browser", "--json"];`,
-      `await import(${JSON.stringify(entrypointUrl)});`,
-      'if (process.exitCode) process.exit(process.exitCode);',
-    ].join('\n');
-
-    const { stdout } = await execFileAsync(process.execPath, [
-      '--input-type=module', '-e', script,
-    ]);
-    const parsed = JSON.parse(stdout) as {
-      pid?: number;
-      reused: boolean;
-      studioRoot: string;
-      url: string;
-    };
-
-    try {
-      assert.equal(parsed.reused, false);
-      assert.equal(parsed.studioRoot, resolveStudioRoot(studioWorkdir));
-      assert.match(parsed.url, /^http:\/\/127\.0\.0\.1:\d+\/dashboard\/$/);
-
-      const response = await fetch(
-        `${parsed.url.replace(/\/dashboard\/$/u, '')}/api/project`,
-      );
-      assert.equal(response.ok, true);
-      const snapshot = (await response.json()) as {
-        project?: { name?: string };
-        studioRoot?: string;
-      };
-      assert.equal(snapshot.studioRoot, parsed.studioRoot);
-      assert.equal(snapshot.project?.name, 'PostPlus Studio');
-    } finally {
-      if (parsed.pid) {
-        try {
-          process.kill(parsed.pid);
-        } catch {
-          // The server can already be gone when the test process exits.
-        }
-      }
-    }
-  });
-
-  it('prints Studio server help from the bundled runtime entrypoint', async () => {
-    const { stdout } = await execFileAsync(process.execPath, [
-      'build/studio-server.js', '--help',
-    ]);
-    assert.match(stdout, /node build\/studio-server\.js --studio-root/);
-  });
-
-  it('resolves the visible PostPlus Studio folder under a working directory', () => {
-    assert.equal(
-      resolveStudioRoot('/tmp/demo'),
-      resolve('/tmp/demo/PostPlus Studio'),
-    );
-    assert.equal(
-      resolveStudioRoot('/tmp/demo/PostPlus Studio'),
-      resolve('/tmp/demo/PostPlus Studio'),
-    );
-  });
-});
-
-it('rejects custom video-analysis prompts before any upload or hosted request', async () => {
-  const originalFetch = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = async () => {
-    calls++;
-    throw new Error('unexpected network');
-  };
-  try {
-    await assert.rejects(
-      runHostedDomainCommand('media', [
-        'analyze',
-        'video-analysis', '--cloud',
-        '--video',
-        './does-not-exist.mp4',
-        '--prompt',
-        'Only summarize the hook',
-      ]),
-      /Unknown option.*--prompt/,
-    );
-    assert.equal(calls, 0);
-  } finally {
-    globalThis.fetch = originalFetch;
   }
 });

@@ -1,4 +1,4 @@
-// Durable CLI recovery identity shared by video analysis and media generation.
+// Durable CLI recovery identity for media generation.
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -12,16 +12,12 @@ import {
   writeResult,
 } from './hosted-command-runtime.js';
 import { getPostPlusConfigDir, readLocalConfig } from './local-state.js';
-import type { VideoTransferState } from './media-video-transfer.js';
-import type { VisualFrameRange } from './media-video-contact-sheet.js';
 
-// Hosted status and fees remain authoritative. Video checkpoints additionally
-// retain private local transport state so a resume never repeats paid work.
 export type MediaRunCheckpoint = {
   schemaVersion: 1;
   accountId: string;
   apiOrigin: string;
-  capability: 'video-analysis' | 'media-generation';
+  capability: 'media-generation';
   operationId: string;
   handle?: string;
   generationRequest?: {
@@ -30,16 +26,6 @@ export type MediaRunCheckpoint = {
     skillName: string;
   };
   generationSubmissionAttempted?: true;
-  videoRequest?: {
-    source: string;
-    prompt?: string;
-    skill: string;
-    videoSeconds?: number;
-    downloadOnly?: boolean;
-    contactSheet?: VisualFrameRange;
-  };
-  videoTransfer?: VideoTransferState;
-  analysisSubmissionAttempted?: true;
 };
 
 export type PreparedMediaCheckpoint = {
@@ -57,9 +43,6 @@ export function buildCheckpointResume(
   }`;
 }
 
-// An upgrade during media work must not replay an argv that mints a new id.
-// The normal resume boundary validates the durable file and account again; a
-// missing/corrupt checkpoint stops there without creating replacement work.
 export function bindMediaCheckpointUpgradeRecovery(
   error: unknown,
   checkpoint: PreparedMediaCheckpoint | null,
@@ -95,7 +78,6 @@ export async function prepareMediaRunCheckpoint(
   context: HostedRequestContext | undefined,
   generationRequest?: MediaRunCheckpoint['generationRequest'],
 ): Promise<PreparedMediaCheckpoint | null> {
-  // Library callers already own the operation id and must not touch disk.
   if (context) return null;
   const owner = await currentMediaCheckpointOwner();
   let record: MediaRunCheckpoint = {
@@ -104,7 +86,6 @@ export async function prepareMediaRunCheckpoint(
     capability,
     operationId,
   };
-  // Identity hashing stays independent of the private input snapshot.
   const key = createHash('sha256').update(JSON.stringify(record)).digest('hex');
   const filePath = path.join(
     getPostPlusConfigDir(),
@@ -116,7 +97,6 @@ export async function prepareMediaRunCheckpoint(
       'The result output must not replace the media recovery checkpoint.',
     );
   }
-  // Preserve a previously prepared operation, including any uncertain submit.
   let shouldSave = false;
   try {
     const existing = await readMediaRunCheckpoint(filePath, context);
@@ -136,7 +116,6 @@ export async function prepareMediaRunCheckpoint(
       )
     )
       throw error;
-    // The first durable checkpoint includes the full generation intent below.
     shouldSave = true;
   }
   if (generationRequest) {
@@ -180,8 +159,6 @@ export async function readMediaRunCheckpoint(
   const info = await stat(filePath);
   if (!info.isFile() || info.size > 8 * 1024 * 1024)
     throw new Error('Invalid media recovery checkpoint.');
-  // Read errors retain their filesystem identity, especially ENOENT used by
-  // first preparation. Invalid JSON must never be treated as an absent record.
   const raw = await readFile(filePath, 'utf8');
   let record: unknown;
   try {
@@ -196,8 +173,6 @@ export async function readMediaRunCheckpoint(
       resumeAvailable: false,
       action: 'Preserve this checkpoint and contact PostPlus support to recover the original operation; do not delete it or submit a replacement task.',
     }, {
-      // Native JSON errors can quote private checkpoint values. Preserve the
-      // error category without exposing prompts or upload credentials.
       cause: new SyntaxError('Invalid or truncated JSON in the media recovery checkpoint.'),
     });
   }
@@ -206,7 +181,7 @@ export async function readMediaRunCheckpoint(
   const data = record as Record<string, unknown>;
   if (
     data.schemaVersion !== 1 ||
-    !['video-analysis', 'media-generation'].includes(String(data.capability)) ||
+    data.capability !== 'media-generation' ||
     !['accountId', 'apiOrigin', 'operationId'].every(
       (key) =>
         typeof data[key] === 'string' && (data[key] as string).length > 0,
@@ -224,16 +199,13 @@ export async function readMediaRunCheckpoint(
           'handle',
           'generationRequest',
           'generationSubmissionAttempted',
-          'videoRequest',
-          'videoTransfer',
-          'analysisSubmissionAttempted',
         ].includes(key),
     )
   )
     throw new Error('Invalid media recovery checkpoint.');
   if (data.generationRequest !== undefined) {
     const request = data.generationRequest as Record<string, unknown> | null;
-    if (data.capability !== 'media-generation' || !request || typeof request !== 'object' ||
+    if (!request || typeof request !== 'object' ||
         Array.isArray(request) || typeof request.endpointKey !== 'string' || !request.endpointKey ||
         typeof request.skillName !== 'string' || !request.skillName ||
         !request.input || typeof request.input !== 'object' || Array.isArray(request.input) ||
@@ -243,35 +215,6 @@ export async function readMediaRunCheckpoint(
   if (data.generationSubmissionAttempted !== undefined &&
       (data.generationSubmissionAttempted !== true || !data.generationRequest))
     throw new Error('Invalid media generation submission checkpoint.');
-  if (data.videoRequest !== undefined) {
-    const request = data.videoRequest;
-    if (
-      data.capability !== 'video-analysis' ||
-      !request ||
-      typeof request !== 'object' ||
-      !('source' in request) ||
-      typeof request.source !== 'string' ||
-      !('skill' in request) ||
-      typeof request.skill !== 'string'
-    )
-      throw new Error('Invalid video recovery input.');
-    if ('contactSheet' in request && request.contactSheet !== undefined) {
-      const range = request.contactSheet;
-      if (!('downloadOnly' in request) || request.downloadOnly !== true ||
-        !range || typeof range !== 'object' || Array.isArray(range) ||
-        Object.entries(range).some(([key, value]) =>
-          !['startSeconds', 'endSeconds', 'frameIntervalSeconds'].includes(key) ||
-          typeof value !== 'number' || !Number.isFinite(value) || value < 0) ||
-        ('frameIntervalSeconds' in range && range.frameIntervalSeconds === 0) ||
-        ('endSeconds' in range && Number(range.endSeconds) <= Number('startSeconds' in range ? range.startSeconds : 0)))
-        throw new Error('Invalid local frame recovery input.');
-    }
-  }
-  if (
-    data.analysisSubmissionAttempted !== undefined &&
-    data.analysisSubmissionAttempted !== true
-  )
-    throw new Error('Invalid video submission checkpoint.');
   const owner = await currentMediaCheckpointOwner();
   if (
     owner.accountId !== data.accountId ||
