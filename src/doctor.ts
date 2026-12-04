@@ -417,7 +417,7 @@ async function checkHostedCapabilities(
         subscription === 'none'
       ) {
         failedLabels.push(
-          `PostPlus Plus or Pro plan required; current subscription ${subscription}`,
+          `PostPlus Team ($89/month) plan required; current subscription ${subscription}`,
         );
       }
 

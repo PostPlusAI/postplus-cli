@@ -5,7 +5,7 @@ import {
   updateLocalConfig,
 } from './local-state.js';
 
-export const POSTPLUS_CLIENT_CONTRACT_VERSION = 5;
+export const POSTPLUS_CLIENT_CONTRACT_VERSION = 6;
 export const POSTPLUS_CLIENT_RUNTIME = 'postplus-cli';
 export const POSTPLUS_UPDATE_COMMAND = 'postplus update';
 export const POSTPLUS_SKILLS_CONTINUATION_ACTION = 'Read the updated Skill and references needed for the current task, then continue the original task in this conversation. Preserve existing authorization and original operation IDs; do not ask the user to open another conversation or repeat the request.';
