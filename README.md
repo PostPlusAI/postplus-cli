@@ -1,6 +1,6 @@
 # PostPlus
 
-Describe the ad research, brand context, or creative generation result you want. Your agent selects the specific skill, uses the evidence and inputs you provide, and returns a usable result. You do not need to learn skill names or read a shared rulebook first.
+Describe the creative research, brand context, or media production result you want. Your agent selects from 4 focused skills, uses your brand facts and PostPlus Ad Library evidence, and returns a usable result.
 
 ## Install and start
 
@@ -19,7 +19,7 @@ Correct installations are reused; do not run a separate skills installer.
 Use `postplus install --current-directory` for a project-only installation.
 
 Ask your agent for a concrete result, with relevant links or files and the
-output you want. For example: “Find active skincare video ads running 30+ days with a question hook, then generate three image variants.”
+output you want. For example: “Find active skincare video ads running 30+ days with a question hook.”
 Explore current capabilities and examples with `postplus list`; use
 `postplus install --help` for installation options. The CLI derives available
 skills from its bundled catalog, so this page does not maintain another list.
@@ -29,19 +29,31 @@ your original task rather than repeating this introduction.
 
 Cloud tasks require a connected account. Run `postplus auth login` when the CLI
 requests it, and approve the real browser connection yourself. Never share
-credentials with the agent. Requested image and video generation uses your Top-Up PostPlus credits within your authorization.
-Estimate-only requests do not execute.
+credentials with the agent. Ad search, ad analytics, and Brand Kit organization
+cost `0` generation credits (governed by workspace daily quotas). Image and video
+generation deduct standalone permanent Top-Up credits within your authorization.
+Estimate-only requests do not execute. Recharging credits or buying subscriptions
+requires explicit user authorization.
 
-## Core v2.0 commands
+## Core workflows
 
-- **Ads search & analytics**: `postplus ads search`, `postplus ads similar`, `postplus ads show`, `postplus ads taxonomy`, `postplus ads stats`
-- **Brand Kit context**: `postplus brand preview`, `postplus brand list`, `postplus brand show`, `postplus brand save`
-- **Media generation & files**: `postplus media generate-image`, `postplus media generate-video`, `postplus media estimate`, `postplus media upload`, `postplus media download`, `postplus media poll`, `postplus media schema`
-- **Account & runs**: `postplus account`, `postplus workspace`, `postplus runs list`, `postplus runs show`
+- **Shared Team Brand Kit**: `postplus brand preview|list|show|save` (MCP `brand_context`) maintains shared team brand facts, voice, products, and visual assets.
+- **Ad Library Visual Search & Pattern Analytics**: `postplus ads search|similar|show|taxonomy|stats` (MCP `search_ads`, `find_similar_ads`, `get_ad_detail`, `list_ad_taxonomy`, `get_ad_analytics`) searches winning creatives, inspects 145-field classifications and landing pages, and quantifies category/brand winner lift.
+- **Image & Seedance 2.5 Video Generation**: `postplus media generate-image|generate-video|estimate|upload|download` (MCP `generate_image`, `generate_video`, `preview_media`, `stage_media_file`) creates ad images and batched videos from approved briefs and role-bound references.
+- **Account & Quotas**: `postplus account` (MCP `get_account_status`) inspects workspace plan access and Top-Up credit balances.
 
 ## Saved results
 
-Generated images and videos use the saved-file backend. `--wait` waits for saving as well as final settlement. An interrupted operation resumes on the original run handle or checkpoint without submitting duplicate work. Keep `postplus-media://` references to retrieve owned artifacts with `postplus media download`.
+Generated media uses the shared PostPlus media backend. `--wait` waits for
+saving as well as the final charge. An interrupted save or uncertain operation
+resumes on the original run (`postplus media poll` / `get_job`) without
+submitting duplicate paid work. Permanent source failures are reported instead of
+waiting forever.
+
+Preview links from Ad Library search expire after `2-4` hours; download files
+with `postplus media download` (or `stage_media_file`) when permanent local
+retention is required. Keep `postplus-media://` references and operation records
+for durable retrieval.
 
 ## Maintenance
 
@@ -74,13 +86,15 @@ No disk check proves a running agent has loaded newly installed instructions.
 ## Product direction
 
 <!-- BEGIN POSTPLUS PRODUCT BRIEF -->
-PostPlus helps your AI agent research high-performing ads, analyze creative patterns, manage shared team Brand Kits, and generate images and Seedance 2.5 videos.
+PostPlus helps your AI agent research winning Meta ads, organize shared team Brand Kits, and generate high-converting images and videos.
 
-Search and analyze Meta Ad Library creatives: run hybrid visual and 145-field taxonomy search (`postplus ads search`), find visually similar ads (`postplus ads similar`), inspect full creative and landing-page details (`postplus ads show`), and aggregate category/brand trends and Winner Lift (`postplus ads stats`).
+Search and analyze winning ads: run natural-language hybrid visual searches across the PostPlus Ad Library, inspect 145-field creative classifications and L1 landing pages, match visually similar creatives, and quantify category or brand survival and winner lift.
 
-Maintain shared team Brand Kits: preview official websites (`postplus brand preview`), browse workspace brands (`postplus brand list`, `postplus brand show`), and save revision-checked updates (`postplus brand save`).
+Maintain shared team Brand Kits: extract official website evidence, separate confirmed facts from reasoned analysis, and keep voice, visual identity, and product context synchronized across Web, CLI, and MCP.
 
-Generate creative assets: produce images across supported image models (`postplus media generate-image`) and Seedance 2.5 videos (`postplus media generate-video`) using your Top-Up credit balance (`postplus account`).
+Generate ad images and Seedance 2.5 video batches: turn validated creative insights and role-bound references into new image variants and multi-hook video batches using standalone Top-Up credits.
+
+Tell your agent what you want to research or produce, and it will select the matching skill and guide the workflow.
 <!-- END POSTPLUS PRODUCT BRIEF -->
 
 ## License
