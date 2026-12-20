@@ -206,6 +206,37 @@ test('parseAdsCommand rejects invalid inputs before any network call', () => {
   );
 });
 
+test('parseAdsCommand accepts --sort recommended and rejects unknown sorts', () => {
+  const browse = parseAdsCommand(['search', '--category', 'beauty-personal-care', '--sort', 'recommended']);
+  assert.equal(browse.subcommand, 'search');
+  assert.equal((browse.body as { sort?: string }).sort, 'recommended');
+
+  const withQuery = parseAdsCommand(['search', '--query', 'man running', '--sort', 'recommended']);
+  assert.equal((withQuery.body as { sort?: string }).sort, 'recommended');
+
+  assert.throws(
+    () => parseAdsCommand(['search', '--query', 'x', '--sort', 'popular']),
+    /--sort must be one of: relevance, recommended, recent, active_days\./u,
+  );
+});
+
+test('ads search help documents --sort recommended and its query-to-relevance equivalence', async () => {
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  let stdout = '';
+  process.stdout.write = ((chunk: unknown) => {
+    stdout += String(chunk);
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    assert.equal(await runAdsCommand(['search', '--help']), 0);
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  assert.match(stdout, /--sort relevance\|recommended\|recent\|active_days/u);
+  assert.match(stdout, /--sort recommended\s+Browse discovery score/u);
+  assert.match(stdout, /When --query is non-empty,\s+recommended is equivalent to relevance\./u);
+});
+
 test('ads help is offline and makes zero network requests', async () => {
   let fetchCalls = 0;
   globalThis.fetch = async () => {

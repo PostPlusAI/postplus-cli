@@ -28,7 +28,7 @@ const DELIVERY_STATUSES = new Set(['active', 'inactive', 'unknown']);
 const BENCHMARK_TIERS = new Set(['ai_native', 'adjacent_best_in_class']);
 const VERTICAL_PACKS = new Set(['ai_saas', 'supplements_fb', 'beauty_dtc']);
 const ASPECT_RATIOS = new Set(['vertical', 'horizontal', 'square']);
-const SEARCH_SORTS = new Set(['relevance', 'recent', 'active_days']);
+const SEARCH_SORTS = new Set(['relevance', 'recommended', 'recent', 'active_days']);
 const SIMILAR_MODES = new Set(['hybrid', 'style', 'product']);
 
 const SINGLE_STRING_FILTERS = [
@@ -81,7 +81,7 @@ const ADS_SEARCH_HELP = `PostPlus CLI — ads search
 Search PostPlus Ad Library with hybrid visual, copy, and 145-field tag filters.
 
 Usage:
-  postplus ads search [--query <text>] [filters] [--sort relevance|recent|active_days]
+  postplus ads search [--query <text>] [filters] [--sort relevance|recommended|recent|active_days]
     [--strict-only [true|false]] [--cursor <cursor>] [--limit <1..50>] [--session-id <id>]
     [--json] [--output <result.json>]
 
@@ -106,6 +106,13 @@ Filter options:
   --exclude-media-type video|image  --exclude-product-type software|hardware|physical_goods
   --exclude-country <XX|ALL>
   --relax-must <tag> (repeatable, max 40)
+
+Sort options:
+  --sort relevance           Best match for --query (default hybrid ranking).
+  --sort recommended         Browse discovery score blending scaling momentum, active
+                             longevity, and freshness. When --query is non-empty,
+                             recommended is equivalent to relevance.
+  --sort recent|active_days  Newest first, or longest running first.
 
 At least one of --query, a filter flag, or --cursor is required.
 `;
@@ -154,7 +161,7 @@ export type ParsedAdsSearchCommand = {
     query?: string;
     filters?: AdsSearchFilters;
     relaxed_must_keys?: string[];
-    sort?: 'relevance' | 'recent' | 'active_days';
+    sort?: 'relevance' | 'recommended' | 'recent' | 'active_days';
     strict_only: boolean;
     source: 'mcp_agent_search';
     cursor?: string;
@@ -439,7 +446,7 @@ export function parseAdsCommand(args: string[]): ParsedAdsCommand {
     const relaxedMust: string[] = [];
     const seenSingle = new Set<string>();
     let query: string | undefined;
-    let sort: 'relevance' | 'recent' | 'active_days' | undefined;
+    let sort: 'relevance' | 'recommended' | 'recent' | 'active_days' | undefined;
     let strictOnly = true;
     let cursor: string | undefined;
     let limit = 12;
@@ -477,9 +484,9 @@ export function parseAdsCommand(args: string[]): ParsedAdsCommand {
         seenSingle.add(arg);
         const value = requireFlagValue(rest, i, arg);
         if (!SEARCH_SORTS.has(value)) {
-          throw new Error('--sort must be one of: relevance, recent, active_days.');
+          throw new Error('--sort must be one of: relevance, recommended, recent, active_days.');
         }
-        sort = value as 'relevance' | 'recent' | 'active_days';
+        sort = value as 'relevance' | 'recommended' | 'recent' | 'active_days';
         i += 1;
         continue;
       }
