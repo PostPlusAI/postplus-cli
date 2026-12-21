@@ -38,7 +38,7 @@ requires explicit user authorization.
 ## Core workflows
 
 - **Shared Team Brand Kit**: `postplus brand preview|list|show|save` (MCP `brand_context`) maintains shared team brand facts, voice, products, and visual assets.
-- **Ad Library Visual Search & Pattern Analytics**: `postplus ads search|similar|show|taxonomy|stats` (MCP `search_ads`, `find_similar_ads`, `get_ad_detail`, `list_ad_taxonomy`, `get_ad_analytics`) searches winning creatives, inspects 145-field classifications and landing pages, and quantifies category/brand winner lift.
+- **Ad Library Search, Pattern Analytics & Swipe Boards**: `postplus ads search|similar|show|taxonomy|stats` and `postplus boards list|create|show|add|remove` (MCP `search_ads`, `find_similar_ads`, `get_ad_detail`, `list_ad_taxonomy`, `get_ad_analytics`, `ad_boards`, `manage_ad_board`, `delete_ad_board`) search winning creatives with delivery signals and video pacing, organize workspace Swipe Boards, inspect 145-field classifications and landing pages, and quantify creative-deduplicated category/brand winner lift.
 - **Image & Seedance 2.5 Video Generation**: `postplus media generate-image|generate-video|estimate|upload|download` (MCP `generate_image`, `generate_video`, `preview_media`, `stage_media_file`) creates ad images and batched videos from approved briefs and role-bound references.
 - **Account & Quotas**: `postplus account` (MCP `get_account_status`) inspects workspace plan access and Top-Up credit balances.
 
@@ -88,7 +88,7 @@ No disk check proves a running agent has loaded newly installed instructions.
 <!-- BEGIN POSTPLUS PRODUCT BRIEF -->
 PostPlus helps your AI agent research winning Meta ads, organize shared team Brand Kits, and generate high-converting images and videos.
 
-Search and analyze winning ads: run natural-language hybrid visual searches across the PostPlus Ad Library, inspect 145-field creative classifications and L1 landing pages, match visually similar creatives, and quantify category or brand survival and winner lift.
+Search and analyze winning ads: run natural-language hybrid visual searches across the PostPlus Ad Library with delivery signals and low-impression filtering, inspect 145-field creative classifications, video pacing, and L1 landing pages, match visually similar creatives, organize workspace Swipe Boards, and quantify creative-deduplicated survival and winner lift.
 
 Maintain shared team Brand Kits: extract official website evidence, separate confirmed facts from reasoned analysis, and keep voice, visual identity, and product context synchronized across Web, CLI, and MCP.
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "releaseId": "skills-2026-12-08.1",
+  "releaseId": "skills-2026-12-21.1",
   "productBrief": {
     "schemaVersion": 1,
     "paragraphs": [
@@ -13,15 +13,13 @@
   },
   "releaseNotes": {
     "schemaVersion": 1,
-    "releaseId": "skills-2026-12-08.1",
-    "title": "PostPlus Skills v2.0: Ad Creative Search, Pattern Analytics, Team Brand Context, and Unified Media Generation",
-    "summary": "Focused 4-skill public surface pairing PostPlus Ad Library visual search and quantitative pattern analytics with shared team Brand Kits and unified image/Seedance 2.5 media generation.",
+    "releaseId": "skills-2026-12-21.1",
+    "title": "PostPlus Skills 1.0.1: Structured Delivery Signals, Video Pacing Telemetry, and Swipe Boards CLI",
+    "summary": "Aligns ad-creative-search and ad-pattern-analyst with PostPlus 1.0.1 structured delivery signals, video pacing telemetry, expanded Ad Library filter packs and sorts, and Swipe Boards CLI workflows.",
     "highlights": [
-      "Introduced ad-creative-search for natural-language hybrid visual ad search, MUST-chip inspection and relaxation, visual/style/product similarity matching, and 145-field ad + landing-page detail inspection.",
-      "Introduced ad-pattern-analyst enforcing two-phase SQL pattern aggregation (media mix, survival buckets, launch velocity, winner lift) grounded with 6-12 representative ad samples.",
-      "Focused brand-context on shared team Brand Kit workflows across Web, CLI (`postplus brand`), and MCP (`brand_context`) with official website extraction and revision-safe updates.",
-      "Consolidated image generation (19 endpoints) and Seedance 2.5 video batching (6 modes) into media-generation with explicit Top-Up credit guidance and non-duplicate operation recovery.",
-      "Retired 24 legacy single-channel, social-scraper, transcription, and template skills to keep the active public skill surface fast and deterministic."
+      "Updated ad-creative-search for PostPlus 1.0.1 filter packs, delivery signal and low-impression filtering, recommended/creative-deduplicated sorting, video pacing telemetry on ad detail inspection, and workspace Swipe Boards commands (`postplus boards`).",
+      "Updated ad-pattern-analyst for creative-deduplicated Empirical Bayes winner-lift analytics, signal-grounded sample validation, and aligned top-level funnel_intent and detail schema guidance.",
+      "Preserved brand-context shared team Brand Kit workflows and media-generation image and Seedance 2.5 video batching across Web, CLI, and MCP."
     ]
   },
   "source": "PostPlusAI/postplus-skills",
