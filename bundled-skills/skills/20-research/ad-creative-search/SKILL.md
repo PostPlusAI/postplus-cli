@@ -1,6 +1,6 @@
 ---
 name: ad-creative-search
-description: Search PostPlus Ad Library with natural-language visual queries, inspect and relax MUST chips, find visually or product-similar ads, and read 145-field creative insights and landing pages.
+description: Search PostPlus Ad Library with natural-language visual queries, delivery signals, and MUST-chip relaxation, find similar ads, inspect 145-field creative and pacing details, and organize Swipe Boards.
 metadata:
   postplus:
     familyId: ad-library
@@ -9,13 +9,13 @@ metadata:
 
 # Ad Creative Search
 
-Find real competitor and category ads using PostPlus hybrid visual search, similarity matching, and single-ad deep inspection. All ad search, similarity, detail, and taxonomy calls cost `0` generation credits and follow workspace daily quotas.
+Find real competitor and category ads using PostPlus hybrid visual search, delivery signals, similarity matching, single-ad pacing inspection, and workspace Swipe Boards. All ad search, similarity, detail, taxonomy, and board calls cost `0` generation credits and follow workspace quotas.
 
 ## Core Rules
 
 1. **Preserve natural language in `query`**: Pass natural-language visual, hook, scene, or copy descriptions (English or Chinese, `<= 300` chars) directly to `query`, paired with structured `filters`. Do not over-stuff `query` with redundant keywords.
 2. **Default to precision (`strict_only: true`)**: Start with `strict_only: true` so results stay on-target. Only inspect/relax specific constraints via `relaxed_must_keys` or switch to `strict_only: false` when strict results are empty or broader visual inspiration is requested.
-3. **Ground every claim in returned fields**: Never invent `archive_id`s, `asset_version_id`s, taxonomy slugs, active days, or landing-page claims. Preview URLs expire after `2-4` hours; download files locally via `stage_media_file` or `postplus media download` when permanent retention is needed.
+3. **Ground every claim and keep signal caveats honest**: Never invent `archive_id`s, `asset_version_id`s, taxonomy slugs, active days, or landing-page claims. Always preserve each structured `signal`'s `caveat_line`—never claim private ad spend, ROAS, CPA, or retargeting splits from delivery signals (`Scaling`, `Rising`, `EU Reach`, `Evergreen`, `Low Delivery`). Preview URLs expire after `2-4` hours; download files locally via `stage_media_file` or `postplus media download` when permanent retention is needed.
 
 ## Workflow
 
@@ -24,9 +24,9 @@ Find real competitor and category ads using PostPlus hybrid visual search, simil
 - CLI: run `postplus ads taxonomy --json`.
 
 ### 2. Search Ads (`search_ads` / `postplus ads search`)
-- MCP: call `search_ads` with `query`, `filters`, `sort` (`relevance` | `recent` | `active_days`), `strict_only: true`, `limit` (`1..50`, default `12`), and optional `cursor` or `relaxed_must_keys`.
-- CLI: run `postplus ads search --query "..." --sort active_days --json` (pass filter flags as needed).
-- Inspect `active_chips` and result `match_tier` (`strict` vs `expanded`), `matched_segment_start_sec` (video hook timestamps), and `matched_slot_order` / `slot_count` (carousel hits).
+- MCP: call `search_ads` with `query`, `filters` (including all 9 `vertical_pack` values—`ai_saas`, `supplements_fb`, `beauty_dtc`, `jewelry_dtc`, `apparel_dtc`, `hardware_edc_dtc`, `consumer_apps`, `home_improvement_dtc`, `pet_dtc`—and `exclude_low_impression: true` to filter out `< 100`-impression tests), `sort` (`relevance` | `recommended` | `recent` | `active_days` | `scaling` | `eu_reach`), `strict_only: true`, `limit` (`1..50`, default `24`), and optional `cursor` or `relaxed_must_keys`.
+- CLI: run `postplus ads search --query "..." --vertical-pack beauty_dtc --sort scaling --exclude-low-impression --json` (`--hide-low-impression` is an accepted alias; human-readable output appends signal badges and `* Signal note:` footnotes, while `--json` returns the full payload).
+- Inspect `active_chips`, `match_tier` (`strict` vs `expanded`), card-level `signal` (`{ tier, badge, label, fact_line, rule_line, caveat_line }`), `matched_segment_start_sec` (video hook timestamps), and `matched_slot_order` / `slot_count` (carousel hits).
 - **Chip relaxation**: To broaden an overly narrow query, pass specific chip keys in `relaxed_must_keys` (see [filters-and-taxonomy.md](references/filters-and-taxonomy.md)). Never treat `relaxed_must_keys` as exclusions.
 - **Pagination**: Pass `next_cursor` along with the exact original `query`, `filters`, `sort`, and `strict_only` until `next_cursor` is `null`.
 
@@ -37,17 +37,29 @@ Find real competitor and category ads using PostPlus hybrid visual search, simil
   - `product`: same-category product subject and offer alignment.
 - CLI: run `postplus ads similar <archive-id> --mode style --json`.
 
-### 4. Inspect Single-Ad Anatomy (`get_ad_detail` / `postplus ads show`)
+### 4. Inspect Single-Ad Anatomy & Video Pacing (`get_ad_detail` / `postplus ads show`)
 - MCP: call `get_ad_detail` with `archive_id`.
-- CLI: run `postplus ads show <archive-id> --json`.
-- Read 145-field creative classifications, ordered carousel `slots[]`, `basic_transcript`, copy/CTA, and L1 `landing_pages[]` (see [similarity-and-carousel.md](references/similarity-and-carousel.md)).
+- CLI: run `postplus ads show <archive-id> --json` (human-readable output renders matched signals and a single-line ASCII `Scene-cut rhythm:` bar when cut telemetry exists).
+- Read 145-field creative classifications, ordered carousel `slots[]`, `basic_transcript`, copy/CTA, top-level `funnel_intent` alongside L1 `landing_pages[]`, top `signal` + full `signals[]` (`Scaling`, `Rising`, `EU Reach`, `Evergreen`, `Low Delivery`, `Direct Offer`, `Fast Hook`, `Fast-Paced`), and FFmpeg video pacing (`scene_cuts_sec`, `cut_count`, `hook_cut_count_5s`, `avg_shot_duration_sec`); see [similarity-and-carousel.md](references/similarity-and-carousel.md).
+
+### 5. Organize Swipe Boards (`ad_boards` / `postplus boards`)
+- **Cloud MCP**:
+  - `ad_boards`: `action: "list" | "get" | "create" | "save_ad" | "more_ideas"` (batch up to `30` `archive_ids` per `create` or `save_ad` call instead of saving one by one; finish with a single `ad_boards(action: "get", board_id)` call to show the updated board).
+  - `manage_ad_board`: `action: "rename" | "update" | "remove_ad" | "share"` (`share_enabled: true|false`; never enable public link sharing or set `is_private: false` without explicit user confirmation; setting `is_private: true` revokes the shared link).
+  - `delete_ad_board`: `action: "delete"` with `board_id`—permanently deletes the board and saved items; always confirm the board name and actual `item_count` first.
+- **CLI** (bound to the authenticated workspace; covers read, create, and pin/unpin—board rename, update, sharing, and deletion remain on Web and Cloud MCP):
+  - `postplus boards list [--json] [--output <result.json>]`
+  - `postplus boards create <name> [--description <text>] [--private] [--json] [--output <result.json>]` (`<name>` `1-48` chars; `--description` max `240` chars)
+  - `postplus boards show <board-id> [--json] [--output <result.json>]`
+  - `postplus boards add <board-id> <archive-id> [--version <uuid>] [--json] [--output <result.json>]`
+  - `postplus boards remove <board-id> <archive-id> [--json] [--output <result.json>]`
 
 ## Quotas & Availability Boundaries
 
 - DMCA-withdrawn ads are hard-filtered (`404 ad_not_found`); Meta advertiser-paused ads (`status: "inactive"`) remain archived and viewable.
-- Workspace daily quota limits (`429 postplus_cli_daily_quota_exceeded`) or plan eligibility errors (`402 postplus_cli_subscription_required` on `Team+` in GA) stop further paging and surface the returned action link verbatim.
+- Workspace daily quota limits (`429 postplus_cli_daily_quota_exceeded`), plan eligibility errors (`402 postplus_cli_subscription_required`), or Free board/item limits (`free_board_limit_reached`, `free_board_item_limit_reached`) stop further paging or saves and surface the returned action link verbatim.
 
 ## References
 
-- Structured filter schema, 12 G4 shortcuts, and MUST-chip relaxation: [filters-and-taxonomy.md](references/filters-and-taxonomy.md)
-- Similarity modes, carousel slot targeting, and 145-field detail anatomy: [similarity-and-carousel.md](references/similarity-and-carousel.md)
+- Structured filter schema (9 vertical packs, 6 sorts, `exclude_low_impression`), 12 G4 shortcuts, and MUST-chip relaxation: [filters-and-taxonomy.md](references/filters-and-taxonomy.md)
+- Similarity modes, carousel slot targeting, 145-field anatomy, structured `signal` rules, and video pacing telemetry: [similarity-and-carousel.md](references/similarity-and-carousel.md)

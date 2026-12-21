@@ -1,6 +1,6 @@
-# Search Filters, Taxonomy & MUST-Chip Relaxation
+# Search Filters, Sorts, Taxonomy & MUST-Chip Relaxation
 
-Use this reference to construct exact `filters` for `search_ads`, `get_ad_analytics`, `postplus ads search`, and `postplus ads stats`, and to relax inferred constraints safely.
+Use this reference to construct exact `filters` and `sort` parameters for `search_ads`, `show_ad_explore`, `get_ad_analytics`, `postplus ads search`, and `postplus ads stats`, and to relax inferred constraints safely.
 
 ## `SearchFiltersSchema` Reference
 
@@ -9,19 +9,20 @@ Use this reference to construct exact `filters` for `search_ads`, `get_ad_analyt
 - `category` / `subcategory` (canonical `ad_library_product_categories` slugs from `list_ad_taxonomy`).
 - `product_type`: `"software"` | `"hardware"` | `"physical_goods"`.
 - `benchmark_tier`: `"ai_native"` | `"adjacent_best_in_class"`.
-- `vertical_pack`: `"ai_saas"` | `"supplements_fb"` | `"beauty_dtc"`.
+- `vertical_pack` (CLI `--vertical-pack <pack>`): `"ai_saas"` | `"supplements_fb"` | `"beauty_dtc"` | `"jewelry_dtc"` | `"apparel_dtc"` | `"hardware_edc_dtc"` | `"consumer_apps"` | `"home_improvement_dtc"` | `"pet_dtc"`.
 
-### Delivery, Longevity & Geography
+### Delivery, Longevity, Quality & Geography
 - `status`: `"active"` | `"inactive"` | `"unknown"`. Note: `"inactive"` remains searchable; DMCA-withdrawn ads are never returned.
 - `min_active_days` (`0..3650`): Use `30` or higher to isolate evergreen winners (`winner_30d`).
-- `country`: Uppercase ISO-2 code (e.g. `"US"`, `"GB"`) or `"ALL"`.
-- `platform`: Ad platform identifier (e.g. `"meta"`).
+- `exclude_low_impression` (`boolean`, CLI `--exclude-low-impression [true|false]`, alias `--hide-low-impression [true|false]` on both `postplus ads search` and `postplus ads stats`; bare flag sets `true`): Exclude Meta low-impression ads (`< 100` impressions) while preserving normal-delivery and historically uncollected ads (`is_low_impression IS NOT TRUE`).
+- `country`: Uppercase ISO-2 code (e.g. `"US"`, `"GB"`, `"DE"`) or `"ALL"`.
+- `platform`: Ad platform/placement identifier (e.g. `"facebook"`, `"instagram"`, `"meta"`).
 
 ### Media Specs & Opening Predicates
 - `media_type`: `"video"` | `"image"`. To isolate multi-card carousels, use `classifications` / `tags` with `asset.media_kind=carousel`.
 - `aspect_ratio`: `"vertical"` | `"horizontal"` | `"square"`.
 - `duration_ms_min` (`0..3600000`) / `duration_ms_max` (`1..3600000`, `duration_ms_min <= duration_ms_max`).
-- `language`: Spoken/detected language code (e.g. `"en"`, `"zh"`).
+- `language`: Spoken/detected language code (e.g. `"en"`, `"zh"`, `"pt"`, `"ko"`, `"ar"`, `"it"`).
 - `people_count`: Bucket value from `list_ad_taxonomy`.
 - `opening_predicate` (`0-5000ms` video opening): `"opening_has_question"` | `"opening_has_product_closeup"`.
 
@@ -47,6 +48,17 @@ Map directly to canonical taxonomy fields (retrieve allowed option IDs from `lis
 - `classifications` (`string[]`, max `12`): Expressions formatted as `field=option` (or `field:field=option` with the `field:` prefix) or `predicate:id=true`.
 - `tags` (`string[]`, max `50`): Canonical `field=option` strings. Exclude noise IDs (`other`, `none`, `unknown`, `not_applicable`, `insufficient_evidence`, `no_product`, `not_in_catalog`).
 - `exclude`: `{ brands?, categories?, media_types?, product_types?, countries?, tags? }`.
+
+## Sort Options (`sort` / CLI `--sort <sort>`)
+
+| Value | Ranking Behavior | When to Use |
+| --- | --- | --- |
+| `relevance` | Default hybrid semantic + taxonomy match | Free-text visual/concept queries |
+| `recommended` | Browse discovery score blending scaling momentum, active longevity, and freshness (normalizes to `relevance` when `query` is non-empty) | Filter-only category/vertical browsing |
+| `recent` | Newest delivery start / observation first | Auditing fresh creative launches and test cadence |
+| `active_days` | Longest-running creatives first | Isolating long-term evergreen anchors |
+| `scaling` | Active multi-group `Scaling` winners first | Surfacing ads actively expanding across ad groups |
+| `eu_reach` | Official EU Digital Services Act (DSA) reach first | EU-market research only; excludes US/non-EU delivery |
 
 ## `MUST` Chip Inspection & `relaxed_must_keys`
 
