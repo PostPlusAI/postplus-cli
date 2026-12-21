@@ -27,12 +27,14 @@ const paths: string[][] = [
     'workspace',
     'runs',
     'ads',
+    'boards',
     'brand',
     'media',
   ].map((x) => [x]),
   ...['login', 'refresh', 'revoke', 'status', 'validate', 'logout'].map((x) => ['auth', x]),
   ...['status', 'list', 'use'].map((x) => ['workspace', x]),
   ...['search', 'similar', 'show', 'taxonomy', 'stats'].map((x) => ['ads', x]),
+  ...['list', 'create', 'show', 'add', 'remove'].map((x) => ['boards', x]),
   ...['preview', 'list', 'show', 'save'].map((x) => ['brand', x]),
   ['skills', 'verify'],
   ['runs', 'list'],
@@ -125,7 +127,7 @@ test('invalid options suggest the nearest valid command help and diagnostics exp
       POSTPLUS_REFRESH_TOKEN: '',
     },
   };
-  for (const p of [['doctor'], ['auth', 'status'], ['skills', 'verify'], ['runs', 'list'], ['ads', 'search'], ['brand', 'list'], ['account']]) {
+  for (const p of [['doctor'], ['auth', 'status'], ['skills', 'verify'], ['runs', 'list'], ['ads', 'search'], ['boards', 'list'], ['brand', 'list'], ['account']]) {
     await assert.rejects(exec(process.execPath, [cli, ...p, '--not-an-option', '--json'], options), (error: any) => {
       const failure = JSON.parse(error.stdout).error;
       assert.equal(failure.code, 'postplus_invalid_arguments');
@@ -143,7 +145,7 @@ test('invalid options suggest the nearest valid command help and diagnostics exp
 });
 
 test('unknown public subcommands return one JSON failure and a valid family help action', async () => {
-  for (const command of ['ads', 'brand', 'media', 'runs']) {
+  for (const command of ['ads', 'boards', 'brand', 'media', 'runs']) {
     await assert.rejects(exec(process.execPath, [cli, command, 'not-a-command', '--json']), (error: any) => {
       const payload = JSON.parse(error.stdout);
       assert.equal(payload.ok, false, command);
@@ -239,6 +241,7 @@ test('package discovery and maintenance help keep the original task without shar
   assert.ok(top.includes(catalog.productBrief.paragraphs[0]));
   assert.match(top, /postplus install → postplus list/);
   assert.match(top, /postplus ads search/);
+  assert.match(top, /postplus boards list/);
   assert.match(top, /postplus brand preview/);
   assert.match(top, /postplus media generate-image/);
   assert.match(top, /postplus account/);
@@ -289,6 +292,22 @@ test('all pre-network argument validation errors emit postplus_invalid_arguments
     {
       args: ['ads', 'search', '--brands', twentyOneBrands, '--json'],
       expectedAction: 'Run postplus ads search --help.',
+    },
+    {
+      args: ['boards', 'show', 'not-a-uuid', '--json'],
+      expectedAction: 'Run postplus boards show --help.',
+    },
+    {
+      args: ['boards', 'create', '--json'],
+      expectedAction: 'Run postplus boards create --help.',
+    },
+    {
+      args: ['boards', 'add', brandUuid, 'not-digits', '--json'],
+      expectedAction: 'Run postplus boards add --help.',
+    },
+    {
+      args: ['boards', 'remove', 'not-a-uuid', '12345', '--json'],
+      expectedAction: 'Run postplus boards remove --help.',
     },
     {
       args: ['brand', 'show', 'not-a-uuid', '--json'],

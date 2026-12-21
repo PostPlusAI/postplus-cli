@@ -26,9 +26,26 @@ const MEDIA_TYPES = new Set(['video', 'image']);
 const PRODUCT_TYPES = new Set(['software', 'hardware', 'physical_goods']);
 const DELIVERY_STATUSES = new Set(['active', 'inactive', 'unknown']);
 const BENCHMARK_TIERS = new Set(['ai_native', 'adjacent_best_in_class']);
-const VERTICAL_PACKS = new Set(['ai_saas', 'supplements_fb', 'beauty_dtc']);
+const VERTICAL_PACKS = new Set([
+  'ai_saas',
+  'supplements_fb',
+  'beauty_dtc',
+  'jewelry_dtc',
+  'apparel_dtc',
+  'hardware_edc_dtc',
+  'consumer_apps',
+  'home_improvement_dtc',
+  'pet_dtc',
+]);
 const ASPECT_RATIOS = new Set(['vertical', 'horizontal', 'square']);
-const SEARCH_SORTS = new Set(['relevance', 'recommended', 'recent', 'active_days']);
+const SEARCH_SORTS = new Set([
+  'relevance',
+  'recommended',
+  'recent',
+  'active_days',
+  'scaling',
+  'eu_reach',
+]);
 const SIMILAR_MODES = new Set(['hybrid', 'style', 'product']);
 
 const SINGLE_STRING_FILTERS = [
@@ -81,7 +98,7 @@ const ADS_SEARCH_HELP = `PostPlus CLI — ads search
 Search PostPlus Ad Library with hybrid visual, copy, and 145-field tag filters.
 
 Usage:
-  postplus ads search [--query <text>] [filters] [--sort relevance|recommended|recent|active_days]
+  postplus ads search [--query <text>] [filters] [--sort relevance|recommended|recent|active_days|scaling|eu_reach]
     [--strict-only [true|false]] [--cursor <cursor>] [--limit <1..50>] [--session-id <id>]
     [--json] [--output <result.json>]
 
@@ -92,7 +109,8 @@ Filter options:
   --status active|inactive|unknown
   --country <XX|ALL>         --min-active-days <0..3650>
   --benchmark-tier ai_native|adjacent_best_in_class
-  --vertical-pack ai_saas|supplements_fb|beauty_dtc
+  --vertical-pack ai_saas|supplements_fb|beauty_dtc|jewelry_dtc|apparel_dtc|
+                  hardware_edc_dtc|consumer_apps|home_improvement_dtc|pet_dtc
   --opening-predicate <id>   --content-element <id>    --visual-format <id>
   --hook-mechanism <id>      --hook-visual-cue <id>    --pain-point <id>
   --benefit <id>             --proof-type <id>         --cta-type <id>
@@ -102,6 +120,8 @@ Filter options:
   --platform <id>            --language <id>           --people-count <id>
   --duration-ms-min <0..3600000>   --duration-ms-max <1..3600000>
   --aspect-ratio vertical|horizontal|square
+  --exclude-low-impression [true|false]
+                             Exclude Meta low-delivery ads (< 100 impressions; alias: --hide-low-impression)
   --exclude-brand <id>       --exclude-category <id>   --exclude-tag <tag>
   --exclude-media-type video|image  --exclude-product-type software|hardware|physical_goods
   --exclude-country <XX|ALL>
@@ -113,6 +133,8 @@ Sort options:
                              longevity, and freshness. When --query is non-empty,
                              recommended is equivalent to relevance.
   --sort recent|active_days  Newest first, or longest running first.
+  --sort scaling             Multi-group scaling momentum (active groups + span + funnel).
+  --sort eu_reach            Highest verified EU Digital Services Act audience reach first.
 
 At least one of --query, a filter flag, or --cursor is required.
 `;
@@ -155,13 +177,21 @@ Accepts the same filter flags as \`ads search\` (without --query).
 
 export type AdsSearchFilters = Record<string, unknown>;
 
+export type AdsSearchSort =
+  | 'relevance'
+  | 'recommended'
+  | 'recent'
+  | 'active_days'
+  | 'scaling'
+  | 'eu_reach';
+
 export type ParsedAdsSearchCommand = {
   subcommand: 'search';
   body: {
     query?: string;
     filters?: AdsSearchFilters;
     relaxed_must_keys?: string[];
-    sort?: 'relevance' | 'recommended' | 'recent' | 'active_days';
+    sort?: AdsSearchSort;
     strict_only: boolean;
     source: 'mcp_agent_search';
     cursor?: string;
@@ -356,6 +386,16 @@ function parseFilterFlag(
     return { handled: true, nextIndex: index + 1 };
   }
 
+  if (key === 'exclude-low-impression' || key === 'hide-low-impression') {
+    if (seenSingle.has('--exclude-low-impression')) {
+      throw new Error(`Duplicate option for ads ${subcommand}: ${flag}.`);
+    }
+    seenSingle.add('--exclude-low-impression');
+    const parsed = parseOptionalBoolean(args, index);
+    filters.exclude_low_impression = parsed.value;
+    return { handled: true, nextIndex: parsed.consumedNext ? index + 1 : index };
+  }
+
   if (key === 'brands') {
     const raw = requireFlagValue(args, index, flag);
     const items = raw.split(',').map((s) => assertShortString(s.trim(), flag, 120)).filter(Boolean);
@@ -446,7 +486,7 @@ export function parseAdsCommand(args: string[]): ParsedAdsCommand {
     const relaxedMust: string[] = [];
     const seenSingle = new Set<string>();
     let query: string | undefined;
-    let sort: 'relevance' | 'recommended' | 'recent' | 'active_days' | undefined;
+    let sort: AdsSearchSort | undefined;
     let strictOnly = true;
     let cursor: string | undefined;
     let limit = 12;
@@ -484,9 +524,9 @@ export function parseAdsCommand(args: string[]): ParsedAdsCommand {
         seenSingle.add(arg);
         const value = requireFlagValue(rest, i, arg);
         if (!SEARCH_SORTS.has(value)) {
-          throw new Error('--sort must be one of: relevance, recommended, recent, active_days.');
+          throw new Error('--sort must be one of: relevance, recommended, recent, active_days, scaling, eu_reach.');
         }
-        sort = value as 'relevance' | 'recommended' | 'recent' | 'active_days';
+        sort = value as AdsSearchSort;
         i += 1;
         continue;
       }
@@ -911,7 +951,554 @@ function applyTaxonomyClientFilter(
   return { ...record, fields: filtered };
 }
 
-function formatItemSummary(item: Record<string, unknown>, index: number): string {
+const EU_REACH_BADGE_MIN = 1000;
+const RAMPING_MIN_ACTIVE_GROUPS = 3;
+const RAMPING_MAX_SPAN_DAYS = 14;
+const EVERGREEN_BADGE_MIN_DAYS = 60;
+const FAST_HOOK_MIN_CUTS_5S = 3;
+const SCENE_CUT_BAR_WIDTH = 24;
+
+type ResolvedCliSignal = {
+  tier: string;
+  badge: string;
+  noteKey: string;
+  noteLabel: string;
+  noteText: string;
+  factLine?: string;
+};
+
+type CliSceneCutStats = {
+  hasArray: boolean;
+  sceneCutsSec: number[];
+  cutCount: number | null;
+  hookCutCount5s: number | null;
+  avgShotDurationSec: number | null;
+  paceTier: 'fast' | 'medium' | 'slow' | null;
+  durationSec: number | null;
+};
+
+function readTrimmedString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function readPositiveNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function readNonNegativeNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function formatCompactReach(value: number): string {
+  const safe = Math.max(0, value);
+  if (safe >= 1_000_000) {
+    const num = safe >= 10_000_000 ? (safe / 1_000_000).toFixed(0) : (safe / 1_000_000).toFixed(1);
+    return `${num.replace(/\.0$/u, '')}M`;
+  }
+  if (safe >= 1_000) {
+    const num = safe >= 10_000 ? (safe / 1_000).toFixed(0) : (safe / 1_000).toFixed(1);
+    return `${num.replace(/\.0$/u, '')}K`;
+  }
+  return String(Math.round(safe));
+}
+
+function canonicalNoteForTier(tier: string): { label: string; text: string } | null {
+  switch (tier) {
+    case 'scaling':
+      return {
+        label: 'Scaling',
+        text: '3+ active ad groups over 14+ days, excluding low delivery and brand homepages (inferred from public delivery expansion; excludes private ad spend/ROAS).',
+      };
+    case 'ramping':
+      return {
+        label: 'Rising',
+        text: 'Under 14 days old with 3+ concurrent active ad groups and normal delivery (early momentum; watch whether delivery holds past day 14).',
+      };
+    case 'eu_reach':
+      return {
+        label: 'EU Reach',
+        text: 'Official Meta EU Digital Services Act transparency reach (covers EU audience only; excludes US/non-EU regions).',
+      };
+    case 'evergreen':
+      return {
+        label: 'Evergreen',
+        text: 'Continuously active 60+ days without low-delivery flag (reflects sustained advertiser confidence rather than exact spend).',
+      };
+    case 'low_impression':
+      return {
+        label: 'Low Delivery',
+        text: 'Meta flags minimal delivery (< 100 impressions) for this specific ad; use --exclude-low-impression to filter these out.',
+      };
+    case 'funnel':
+      return {
+        label: 'Direct Offer',
+        text: 'Destination path or call-to-action routes directly to a quiz, checkout, trial, or store page.',
+      };
+    case 'hook_cuts':
+      return {
+        label: 'Fast Hook',
+        text: '3+ physical camera/scene cuts detected inside the opening 5 seconds.',
+      };
+    case 'pace':
+      return {
+        label: 'Edit Pace',
+        text: 'Fast-Paced < 2.5s/shot · Medium 2.5-5.0s · Slow-Paced > 5.0s across physical scene cuts.',
+      };
+    default:
+      return null;
+  }
+}
+
+function formatCompactMetricsBadge(
+  baseLabel: string,
+  tier: string,
+  item: Record<string, unknown>,
+): string {
+  const spanDays =
+    readPositiveNumber(item.asset_active_span_days) ?? readPositiveNumber(item.active_days);
+  const activeDays = readPositiveNumber(item.active_days);
+  const activeGroups = readPositiveNumber(item.active_groups);
+
+  if (tier === 'scaling' || tier === 'ramping') {
+    const metrics = [
+      spanDays !== null ? `${Math.round(spanDays)}d` : null,
+      activeGroups !== null ? `${Math.round(activeGroups)}v` : null,
+    ].filter((part): part is string => part !== null);
+    return metrics.length > 0 ? `[${baseLabel} ${metrics.join('·')}]` : `[${baseLabel}]`;
+  }
+  if (tier === 'eu_reach') {
+    if (activeDays !== null && !/\b\d+d\b/u.test(baseLabel)) {
+      return `[${baseLabel} ${Math.round(activeDays)}d]`;
+    }
+    return `[${baseLabel}]`;
+  }
+  if (tier === 'evergreen') {
+    if (activeDays !== null && !/\b\d+d\b/u.test(baseLabel)) {
+      return `[${baseLabel} ${Math.round(activeDays)}d]`;
+    }
+    return `[${baseLabel}]`;
+  }
+  return `[${baseLabel}]`;
+}
+
+function parseStructuredSignal(
+  rawSignal: unknown,
+  item: Record<string, unknown>,
+  compact: boolean,
+): ResolvedCliSignal | null {
+  if (!rawSignal || typeof rawSignal !== 'object' || Array.isArray(rawSignal)) {
+    return null;
+  }
+  const sig = rawSignal as Record<string, unknown>;
+  const tier = readTrimmedString(sig.tier) ?? '';
+  const rawBadge =
+    readTrimmedString(sig.badge) ??
+    readTrimmedString(sig.badgeText) ??
+    readTrimmedString(sig.label) ??
+    null;
+  if (!rawBadge && !tier) return null;
+
+  const inferredTier =
+    tier ||
+    (rawBadge === 'Scaling'
+      ? 'scaling'
+      : rawBadge === 'Rising'
+        ? 'ramping'
+        : rawBadge?.startsWith('EU ')
+          ? 'eu_reach'
+          : rawBadge === 'Evergreen'
+            ? 'evergreen'
+            : rawBadge === 'Low Delivery'
+              ? 'low_impression'
+              : rawBadge?.toLowerCase() ?? 'signal');
+
+  const displayBase = rawBadge ?? canonicalNoteForTier(inferredTier)?.label ?? inferredTier;
+  const badge = compact
+    ? formatCompactMetricsBadge(displayBase, inferredTier, item)
+    : `[${readTrimmedString(sig.label) ?? displayBase}]`;
+
+  const ruleLine = readTrimmedString(sig.rule_line) ?? readTrimmedString(sig.ruleLine);
+  const caveatLine = readTrimmedString(sig.caveat_line) ?? readTrimmedString(sig.caveatLine);
+  const factLine = readTrimmedString(sig.fact_line) ?? readTrimmedString(sig.factLine) ?? undefined;
+  const canonical = canonicalNoteForTier(inferredTier);
+  const noteLabel =
+    inferredTier === 'eu_reach'
+      ? 'EU Reach'
+      : inferredTier === 'pace'
+        ? 'Edit Pace'
+        : (canonical?.label ?? displayBase);
+  const noteText = ruleLine
+    ? `${ruleLine}${caveatLine ? ` (${caveatLine})` : ''}`
+    : canonical?.text ??
+      (factLine ? `${factLine}${caveatLine ? ` (${caveatLine})` : ''}` : caveatLine ?? displayBase);
+
+  return {
+    tier: inferredTier,
+    badge,
+    noteKey: inferredTier || noteLabel.toLowerCase(),
+    noteLabel,
+    noteText,
+    ...(factLine ? { factLine } : {}),
+  };
+}
+
+function deriveRawTopSignal(item: Record<string, unknown>): ResolvedCliSignal | null {
+  const isLowImpression = item.is_low_impression === true;
+  const funnelIntent = readTrimmedString(item.funnel_intent);
+  const activeGroups = readPositiveNumber(item.active_groups);
+  const activeDays = readPositiveNumber(item.active_days);
+  const spanDays = readPositiveNumber(item.asset_active_span_days) ?? activeDays;
+
+  if (item.is_scaling_winner === true && !isLowImpression) {
+    const canonical = canonicalNoteForTier('scaling')!;
+    return {
+      tier: 'scaling',
+      badge: formatCompactMetricsBadge('Scaling', 'scaling', item),
+      noteKey: 'scaling',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    };
+  }
+
+  if (
+    !isLowImpression &&
+    funnelIntent !== 'brand_homepage' &&
+    activeGroups !== null &&
+    activeGroups >= RAMPING_MIN_ACTIVE_GROUPS &&
+    spanDays !== null &&
+    spanDays < RAMPING_MAX_SPAN_DAYS
+  ) {
+    const canonical = canonicalNoteForTier('ramping')!;
+    return {
+      tier: 'ramping',
+      badge: formatCompactMetricsBadge('Rising', 'ramping', item),
+      noteKey: 'ramping',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    };
+  }
+
+  const euReach = readPositiveNumber(item.eu_total_reach);
+  if (euReach !== null && euReach >= EU_REACH_BADGE_MIN && !isLowImpression) {
+    const canonical = canonicalNoteForTier('eu_reach')!;
+    return {
+      tier: 'eu_reach',
+      badge: formatCompactMetricsBadge(`EU ${formatCompactReach(euReach)}`, 'eu_reach', item),
+      noteKey: 'eu_reach',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    };
+  }
+
+  if (
+    item.delivery_status === 'active' &&
+    activeDays !== null &&
+    activeDays >= EVERGREEN_BADGE_MIN_DAYS &&
+    !isLowImpression
+  ) {
+    const canonical = canonicalNoteForTier('evergreen')!;
+    return {
+      tier: 'evergreen',
+      badge: formatCompactMetricsBadge('Evergreen', 'evergreen', item),
+      noteKey: 'evergreen',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    };
+  }
+
+  if (isLowImpression) {
+    const canonical = canonicalNoteForTier('low_impression')!;
+    return {
+      tier: 'low_impression',
+      badge: '[Low Delivery]',
+      noteKey: 'low_impression',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    };
+  }
+
+  return null;
+}
+
+function resolveSearchItemSignal(item: Record<string, unknown>): ResolvedCliSignal | null {
+  return parseStructuredSignal(item.signal, item, true) ?? deriveRawTopSignal(item);
+}
+
+function computeCliSceneCutStats(record: Record<string, unknown>): CliSceneCutStats | null {
+  const hasArray = Array.isArray(record.scene_cuts_sec);
+  const precomputedCutCount = readNonNegativeNumber(record.cut_count);
+  const precomputedHookCuts = readNonNegativeNumber(record.hook_cut_count_5s);
+  const precomputedAvgShot = readNonNegativeNumber(record.avg_shot_duration_sec);
+
+  if (
+    !hasArray &&
+    precomputedCutCount === null &&
+    precomputedHookCuts === null &&
+    precomputedAvgShot === null
+  ) {
+    return null;
+  }
+
+  const sceneCutsSec = hasArray
+    ? [
+        ...new Set(
+          (record.scene_cuts_sec as unknown[])
+            .filter((sec): sec is number => typeof sec === 'number' && Number.isFinite(sec) && sec > 0.05)
+            .map((sec) => Math.round(sec * 1000) / 1000),
+        ),
+      ].sort((a, b) => a - b)
+    : [];
+
+  let durationMs = readPositiveNumber(record.duration_ms);
+  if (durationMs === null && Array.isArray(record.slots)) {
+    for (const slot of record.slots) {
+      if (slot && typeof slot === 'object' && !Array.isArray(slot)) {
+        const slotDur = readPositiveNumber((slot as Record<string, unknown>).duration_ms);
+        if (slotDur !== null) {
+          durationMs = slotDur;
+          break;
+        }
+      }
+    }
+  }
+  const durationSec = durationMs !== null ? Math.round((durationMs / 1000) * 100) / 100 : null;
+
+  const cutCount =
+    precomputedCutCount !== null
+      ? Math.round(precomputedCutCount)
+      : hasArray
+        ? sceneCutsSec.length
+        : null;
+
+  const hookCutCount5s =
+    precomputedHookCuts !== null
+      ? Math.round(precomputedHookCuts)
+      : hasArray
+        ? sceneCutsSec.filter((sec) => sec <= 5).length
+        : null;
+
+  const avgShotDurationSec =
+    precomputedAvgShot !== null
+      ? Math.round(precomputedAvgShot * 100) / 100
+      : durationSec !== null && cutCount !== null
+        ? Math.round((durationSec / (cutCount + 1)) * 100) / 100
+        : null;
+
+  if (
+    sceneCutsSec.length === 0 &&
+    precomputedCutCount === null &&
+    precomputedHookCuts === null &&
+    avgShotDurationSec === null
+  ) {
+    return null;
+  }
+
+  const paceTier: 'fast' | 'medium' | 'slow' | null =
+    avgShotDurationSec === null
+      ? null
+      : avgShotDurationSec < 2.5
+        ? 'fast'
+        : avgShotDurationSec <= 5.0
+          ? 'medium'
+          : 'slow';
+
+  return {
+    hasArray,
+    sceneCutsSec,
+    cutCount,
+    hookCutCount5s,
+    avgShotDurationSec,
+    paceTier,
+    durationSec,
+  };
+}
+
+function formatSceneCutRhythmLine(stats: CliSceneCutStats): string {
+  const summaryParts: string[] = [];
+  if (stats.paceTier) {
+    summaryParts.push(
+      stats.paceTier === 'fast'
+        ? 'Fast-Paced'
+        : stats.paceTier === 'medium'
+          ? 'Medium Pace'
+          : 'Slow-Paced',
+    );
+  }
+  if (stats.cutCount !== null) {
+    summaryParts.push(`${stats.cutCount} ${stats.cutCount === 1 ? 'cut' : 'cuts'}`);
+  }
+  if (stats.hookCutCount5s !== null) {
+    summaryParts.push(`${stats.hookCutCount5s} in 0-5s`);
+  }
+  if (stats.avgShotDurationSec !== null) {
+    summaryParts.push(`avg ${stats.avgShotDurationSec.toFixed(1)}s/shot`);
+  }
+
+  const lastCutSec = stats.sceneCutsSec[stats.sceneCutsSec.length - 1] ?? 0;
+  const timelineEndSec =
+    stats.durationSec ??
+    (stats.avgShotDurationSec !== null && stats.cutCount !== null
+      ? Math.max(lastCutSec, Math.round(stats.avgShotDurationSec * (stats.cutCount + 1) * 100) / 100)
+      : lastCutSec > 0
+        ? lastCutSec
+        : null);
+
+  if (stats.hasArray && timelineEndSec !== null && timelineEndSec > 0) {
+    const cells = Array.from({ length: SCENE_CUT_BAR_WIDTH }, () => '-');
+    for (const sec of stats.sceneCutsSec) {
+      const idx = Math.min(
+        SCENE_CUT_BAR_WIDTH - 1,
+        Math.max(0, Math.floor((sec / timelineEndSec) * SCENE_CUT_BAR_WIDTH)),
+      );
+      cells[idx] = '|';
+    }
+    const endLabel = `${timelineEndSec.toFixed(1)}s`;
+    return summaryParts.length > 0
+      ? `Scene-cut rhythm: 0s [${cells.join('')}] ${endLabel} (${summaryParts.join(', ')})`
+      : `Scene-cut rhythm: 0s [${cells.join('')}] ${endLabel}`;
+  }
+
+  return `Scene-cut rhythm: ${summaryParts.join(', ')}`;
+}
+
+function resolveDetailSignals(
+  record: Record<string, unknown>,
+  cutStats: CliSceneCutStats | null,
+): ResolvedCliSignal[] {
+  if (Array.isArray(record.signals)) {
+    const parsed = record.signals
+      .map((entry) => parseStructuredSignal(entry, record, false))
+      .filter((entry): entry is ResolvedCliSignal => entry !== null);
+    if (parsed.length > 0) return parsed;
+  }
+
+  const singleStructured = parseStructuredSignal(record.signal, record, false);
+  if (singleStructured) {
+    return [singleStructured];
+  }
+
+  const signals: ResolvedCliSignal[] = [];
+  const isLowImpression = record.is_low_impression === true;
+  const funnelIntent = readTrimmedString(record.funnel_intent);
+  const activeGroups = readPositiveNumber(record.active_groups);
+  const activeDays = readPositiveNumber(record.active_days);
+  const spanDays = readPositiveNumber(record.asset_active_span_days) ?? activeDays;
+  const isScaling = record.is_scaling_winner === true && !isLowImpression;
+
+  if (isScaling) {
+    const canonical = canonicalNoteForTier('scaling')!;
+    signals.push({
+      tier: 'scaling',
+      badge: formatCompactMetricsBadge('Scaling', 'scaling', record),
+      noteKey: 'scaling',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    });
+  } else if (
+    !isLowImpression &&
+    funnelIntent !== 'brand_homepage' &&
+    activeGroups !== null &&
+    activeGroups >= RAMPING_MIN_ACTIVE_GROUPS &&
+    spanDays !== null &&
+    spanDays < RAMPING_MAX_SPAN_DAYS
+  ) {
+    const canonical = canonicalNoteForTier('ramping')!;
+    signals.push({
+      tier: 'ramping',
+      badge: formatCompactMetricsBadge('Rising', 'ramping', record),
+      noteKey: 'ramping',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    });
+  }
+
+  const euReach = readPositiveNumber(record.eu_total_reach);
+  if (euReach !== null && euReach >= EU_REACH_BADGE_MIN && !isLowImpression) {
+    const canonical = canonicalNoteForTier('eu_reach')!;
+    signals.push({
+      tier: 'eu_reach',
+      badge: formatCompactMetricsBadge(`EU ${formatCompactReach(euReach)}`, 'eu_reach', record),
+      noteKey: 'eu_reach',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    });
+  }
+
+  if (
+    record.delivery_status === 'active' &&
+    activeDays !== null &&
+    activeDays >= EVERGREEN_BADGE_MIN_DAYS &&
+    !isLowImpression
+  ) {
+    const canonical = canonicalNoteForTier('evergreen')!;
+    signals.push({
+      tier: 'evergreen',
+      badge: formatCompactMetricsBadge('Evergreen', 'evergreen', record),
+      noteKey: 'evergreen',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    });
+  }
+
+  if (funnelIntent === 'direct_conversion') {
+    const canonical = canonicalNoteForTier('funnel')!;
+    signals.push({
+      tier: 'funnel',
+      badge: '[Direct Offer]',
+      noteKey: 'funnel',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    });
+  }
+
+  if (cutStats && cutStats.hookCutCount5s !== null && cutStats.hookCutCount5s >= FAST_HOOK_MIN_CUTS_5S) {
+    const canonical = canonicalNoteForTier('hook_cuts')!;
+    signals.push({
+      tier: 'hook_cuts',
+      badge: '[Fast Hook]',
+      noteKey: 'hook_cuts',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    });
+  }
+
+  if (isLowImpression) {
+    const canonical = canonicalNoteForTier('low_impression')!;
+    signals.push({
+      tier: 'low_impression',
+      badge: '[Low Delivery]',
+      noteKey: 'low_impression',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    });
+  }
+
+  if (cutStats && cutStats.paceTier && cutStats.avgShotDurationSec !== null) {
+    const canonical = canonicalNoteForTier('pace')!;
+    const paceLabel =
+      cutStats.paceTier === 'fast'
+        ? 'Fast-Paced'
+        : cutStats.paceTier === 'medium'
+          ? 'Medium Pace'
+          : 'Slow-Paced';
+    const cutSuffix = cutStats.cutCount !== null ? ` · ${cutStats.cutCount} cuts` : '';
+    signals.push({
+      tier: 'pace',
+      badge: `[${paceLabel} · ${cutStats.avgShotDurationSec.toFixed(1)}s/shot${cutSuffix}]`,
+      noteKey: 'pace',
+      noteLabel: canonical.label,
+      noteText: canonical.text,
+    });
+  }
+
+  return signals;
+}
+
+function formatItemSummary(
+  item: Record<string, unknown>,
+  index: number,
+  signal: ResolvedCliSignal | null,
+): string {
   const archiveId = typeof item.archive_id === 'string' ? item.archive_id : 'unknown';
   const brands = Array.isArray(item.brand_names)
     ? item.brand_names.filter((v): v is string => typeof v === 'string').join(', ')
@@ -924,7 +1511,8 @@ function formatItemSummary(item: Record<string, unknown>, index: number): string
     : typeof item.body === 'string' && item.body.trim()
       ? item.body.trim().slice(0, 100)
       : '(no copy)';
-  return `${index + 1}. [${archiveId}] ${brands || 'Unknown brand'} | ${media} | ${status} | active_days=${activeDays} | ${headline}`;
+  const signalSuffix = signal ? ` ${signal.badge}` : '';
+  return `${index + 1}. [${archiveId}] ${brands || 'Unknown brand'} | ${media} | ${status} | active_days=${activeDays} | ${headline}${signalSuffix}`;
 }
 
 export function formatAdSearchReport(payload: unknown, heading = 'PostPlus Ads Search'): string {
@@ -942,14 +1530,26 @@ export function formatAdSearchReport(payload: unknown, heading = 'PostPlus Ads S
     lines.push(`Next cursor: ${record.next_cursor}`);
   }
   lines.push('');
+  const footnotes = new Map<string, { label: string; text: string }>();
   if (items.length === 0) {
     lines.push('No ads matched the requested criteria.');
   } else {
     items.forEach((item, index) => {
       if (item && typeof item === 'object' && !Array.isArray(item)) {
-        lines.push(formatItemSummary(item as Record<string, unknown>, index));
+        const card = item as Record<string, unknown>;
+        const signal = resolveSearchItemSignal(card);
+        if (signal && !footnotes.has(signal.noteKey)) {
+          footnotes.set(signal.noteKey, { label: signal.noteLabel, text: signal.noteText });
+        }
+        lines.push(formatItemSummary(card, index, signal));
       }
     });
+  }
+  if (footnotes.size > 0) {
+    lines.push('');
+    for (const note of footnotes.values()) {
+      lines.push(`* Signal note: [${note.label}] = ${note.text}`);
+    }
   }
   return lines.join('\n');
 }
@@ -980,6 +1580,32 @@ export function formatAdDetailReport(payload: unknown): string {
   }
   if (typeof record.landing_url === 'string' && record.landing_url.trim()) {
     lines.push(`Landing URL: ${record.landing_url.trim()}`);
+  }
+
+  const cutStats = computeCliSceneCutStats(record);
+  const signals = resolveDetailSignals(record, cutStats);
+  if (signals.length > 0) {
+    lines.push(`Signals: ${signals.map((signal) => signal.badge).join(' ')}`);
+    for (const signal of signals) {
+      if (signal.factLine) {
+        lines.push(`  - ${signal.noteLabel}: ${signal.factLine}`);
+      }
+    }
+  }
+  if (cutStats) {
+    lines.push(formatSceneCutRhythmLine(cutStats));
+  }
+  if (signals.length > 0) {
+    const seenNotes = new Set<string>();
+    const noteLines: string[] = [];
+    for (const signal of signals) {
+      if (seenNotes.has(signal.noteKey)) continue;
+      seenNotes.add(signal.noteKey);
+      noteLines.push(`* Signal note: [${signal.noteLabel}] = ${signal.noteText}`);
+    }
+    if (noteLines.length > 0) {
+      lines.push('', ...noteLines);
+    }
   }
   return lines.join('\n');
 }
@@ -1073,7 +1699,7 @@ export function formatAdAnalyticsReport(payload: unknown): string {
   return lines.join('\n');
 }
 
-async function writeAtomicOutputFile(outputPath: string, text: string): Promise<void> {
+export async function writeAtomicOutputFile(outputPath: string, text: string): Promise<void> {
   const destination = resolve(outputPath);
   await mkdir(dirname(destination), { recursive: true });
   const temporary = `${destination}.${randomUUID()}.tmp`;

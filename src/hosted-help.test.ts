@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runAccountCommand } from './account-commands.js';
 import { runAdsCommand } from './ads-commands.js';
+import { runBoardsCommand } from './boards-commands.js';
 import { runBrandCommand } from './brand-commands.js';
 import { runRunsCommand } from './hosted-account-commands.js';
 import { runHostedDomainCommand } from './hosted-domain-commands.js';
@@ -17,6 +18,7 @@ test('nested hosted help returns before authentication, requests, input reads, o
       const commands: Array<() => Promise<unknown>> = [
         () => runAccountCommand([flag]),
         ...['search', 'similar', 'show', 'taxonomy', 'stats'].map(command => () => runAdsCommand([command, flag])),
+        ...['list', 'create', 'show', 'add', 'remove'].map(command => () => runBoardsCommand([command, flag])),
         ...['preview', 'list', 'show', 'save'].map(command => () => runBrandCommand([command, flag])),
         ...['list', 'show'].map(command => () => runRunsCommand([command, flag])),
         () => runHostedDomainCommand('media', ['schema', flag]),

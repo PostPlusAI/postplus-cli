@@ -206,7 +206,7 @@ test('parseAdsCommand rejects invalid inputs before any network call', () => {
   );
 });
 
-test('parseAdsCommand accepts --sort recommended and rejects unknown sorts', () => {
+test('parseAdsCommand accepts all 6 sorts (including recommended, scaling, eu_reach) and rejects unknown sorts', () => {
   const browse = parseAdsCommand(['search', '--category', 'beauty-personal-care', '--sort', 'recommended']);
   assert.equal(browse.subcommand, 'search');
   assert.equal((browse.body as { sort?: string }).sort, 'recommended');
@@ -214,13 +214,68 @@ test('parseAdsCommand accepts --sort recommended and rejects unknown sorts', () 
   const withQuery = parseAdsCommand(['search', '--query', 'man running', '--sort', 'recommended']);
   assert.equal((withQuery.body as { sort?: string }).sort, 'recommended');
 
+  const scaling = parseAdsCommand(['search', '--vertical-pack', 'pet_dtc', '--sort', 'scaling']);
+  assert.equal(scaling.subcommand, 'search');
+  assert.equal(scaling.body.sort, 'scaling');
+  assert.equal(scaling.body.filters?.vertical_pack, 'pet_dtc');
+
+  const euReach = parseAdsCommand(['search', '--country', 'DE', '--sort', 'eu_reach']);
+  assert.equal(euReach.subcommand, 'search');
+  assert.equal(euReach.body.sort, 'eu_reach');
+
   assert.throws(
     () => parseAdsCommand(['search', '--query', 'x', '--sort', 'popular']),
-    /--sort must be one of: relevance, recommended, recent, active_days\./u,
+    /--sort must be one of: relevance, recommended, recent, active_days, scaling, eu_reach\./u,
   );
 });
 
-test('ads search help documents --sort recommended and its query-to-relevance equivalence', async () => {
+test('parseAdsCommand accepts all 9 canonical vertical packs and --exclude-low-impression filter', () => {
+  const allPacks = [
+    'ai_saas',
+    'supplements_fb',
+    'beauty_dtc',
+    'jewelry_dtc',
+    'apparel_dtc',
+    'hardware_edc_dtc',
+    'consumer_apps',
+    'home_improvement_dtc',
+    'pet_dtc',
+  ];
+  for (const pack of allPacks) {
+    const parsed = parseAdsCommand(['search', '--vertical-pack', pack]);
+    assert.equal(parsed.subcommand, 'search');
+    assert.equal(parsed.body.filters?.vertical_pack, pack);
+  }
+  assert.throws(
+    () => parseAdsCommand(['search', '--vertical-pack', 'unknown_pack']),
+    /--vertical-pack must be one of: .*pet_dtc/u,
+  );
+
+  const bareExclude = parseAdsCommand(['search', '--exclude-low-impression', '--query', 'serum']);
+  assert.equal(bareExclude.subcommand, 'search');
+  assert.equal(bareExclude.body.filters?.exclude_low_impression, true);
+  assert.equal(bareExclude.body.query, 'serum');
+
+  const explicitFalse = parseAdsCommand(['search', '--query', 'serum', '--exclude-low-impression', 'false']);
+  assert.equal(explicitFalse.subcommand, 'search');
+  assert.equal(explicitFalse.body.filters?.exclude_low_impression, false);
+
+  const aliasFlag = parseAdsCommand(['search', '--hide-low-impression']);
+  assert.equal(aliasFlag.subcommand, 'search');
+  assert.equal(aliasFlag.body.filters?.exclude_low_impression, true);
+
+  const statsExclude = parseAdsCommand(['stats', '--vertical-pack', 'consumer_apps', '--exclude-low-impression']);
+  assert.equal(statsExclude.subcommand, 'stats');
+  assert.equal(statsExclude.body.filters?.exclude_low_impression, true);
+  assert.equal(statsExclude.body.filters?.vertical_pack, 'consumer_apps');
+
+  assert.throws(
+    () => parseAdsCommand(['search', '--exclude-low-impression', '--hide-low-impression']),
+    /Duplicate option for ads search: --hide-low-impression\./u,
+  );
+});
+
+test('ads search help documents all 9 vertical packs, --exclude-low-impression, and all 6 sorts', async () => {
   const originalWrite = process.stdout.write.bind(process.stdout);
   let stdout = '';
   process.stdout.write = ((chunk: unknown) => {
@@ -232,9 +287,25 @@ test('ads search help documents --sort recommended and its query-to-relevance eq
   } finally {
     process.stdout.write = originalWrite;
   }
-  assert.match(stdout, /--sort relevance\|recommended\|recent\|active_days/u);
+  assert.match(stdout, /--sort relevance\|recommended\|recent\|active_days\|scaling\|eu_reach/u);
   assert.match(stdout, /--sort recommended\s+Browse discovery score/u);
   assert.match(stdout, /When --query is non-empty,\s+recommended is equivalent to relevance\./u);
+  assert.match(stdout, /--sort scaling\s+/u);
+  assert.match(stdout, /--sort eu_reach\s+/u);
+  assert.match(stdout, /--exclude-low-impression/u);
+  for (const pack of [
+    'ai_saas',
+    'supplements_fb',
+    'beauty_dtc',
+    'jewelry_dtc',
+    'apparel_dtc',
+    'hardware_edc_dtc',
+    'consumer_apps',
+    'home_improvement_dtc',
+    'pet_dtc',
+  ]) {
+    assert.ok(stdout.includes(pack), `help missing vertical pack: ${pack}`);
+  }
 });
 
 test('ads help is offline and makes zero network requests', async () => {
@@ -372,17 +443,23 @@ test('runAdsCommand fails fast without fake fallback data when endpoints return 
 });
 
 test('ads formatters render concise summaries including small-sample notice', () => {
-  assert.match(
-    formatAdSearchReport({
-      strict_count: 1,
-      items: [{ archive_id: '101', brand_names: ['Acme'], media_kind: 'image', delivery_status: 'active', active_days: 7, headline: 'Buy now' }],
-    }),
-    /\[101\] Acme \| image \| active \| active_days=7d \| Buy now/u,
-  );
-  assert.match(
-    formatAdDetailReport({ archive_id: '101', brand_name: 'Acme', delivery_status: 'active', active_days: 7, landing_url: 'https://acme.example' }),
-    /PostPlus Ad 101.*Landing URL: https:\/\/acme\.example/su,
-  );
+  const plainReport = formatAdSearchReport({
+    strict_count: 1,
+    items: [{ archive_id: '101', brand_names: ['Acme'], media_kind: 'image', delivery_status: 'active', active_days: 7, headline: 'Buy now' }],
+  });
+  assert.match(plainReport, /\[101\] Acme \| image \| active \| active_days=7d \| Buy now$/mu);
+  assert.doesNotMatch(plainReport, /\* Signal note:/u);
+
+  const plainDetail = formatAdDetailReport({
+    archive_id: '101',
+    brand_name: 'Acme',
+    delivery_status: 'active',
+    active_days: 7,
+    landing_url: 'https://acme.example',
+  });
+  assert.match(plainDetail, /PostPlus Ad 101.*Landing URL: https:\/\/acme\.example/su);
+  assert.doesNotMatch(plainDetail, /Scene-cut rhythm:|Signals:/u);
+
   assert.match(
     formatAdTaxonomyReport({ fields: [{ id: 'hook_mechanism', domain: 'hook' }] }),
     /Fields: 1.*hook_mechanism \(hook\)/su,
@@ -390,6 +467,182 @@ test('ads formatters render concise summaries including small-sample notice', ()
   assert.match(
     formatAdAnalyticsReport({ scope_summary: { total_ads: 3, tagged_ads: 2, active_brands: 1, unique_creatives: 3 } }),
     /Small sample \(< 5 ads\)/u,
+  );
+});
+
+test('formatAdSearchReport renders compact signal badges and deduplicated dynamic Signal notes', () => {
+  const report = formatAdSearchReport({
+    strict_count: 6,
+    items: [
+      {
+        archive_id: '201',
+        brand_names: ['GlowLab'],
+        media_kind: 'video',
+        delivery_status: 'active',
+        active_days: 42,
+        asset_active_span_days: 42,
+        active_groups: 4,
+        is_scaling_winner: true,
+        headline: 'Hero scaling creative',
+      },
+      {
+        archive_id: '202',
+        brand_names: ['FreshDrop'],
+        media_kind: 'video',
+        delivery_status: 'active',
+        active_days: 8,
+        asset_active_span_days: 8,
+        active_groups: 3,
+        funnel_intent: 'direct_conversion',
+        headline: 'Fast rising test',
+      },
+      {
+        archive_id: '203',
+        brand_names: ['EuroFit'],
+        media_kind: 'image',
+        delivery_status: 'active',
+        active_days: 21,
+        eu_total_reach: 240_000,
+        headline: 'EU verified reach',
+      },
+      {
+        archive_id: '204',
+        brand_names: ['SteadyCo'],
+        media_kind: 'image',
+        delivery_status: 'active',
+        active_days: 65,
+        headline: 'Long runner',
+      },
+      {
+        archive_id: '205',
+        brand_names: ['TinyTest'],
+        media_kind: 'image',
+        delivery_status: 'active',
+        active_days: 12,
+        is_low_impression: true,
+        headline: 'Minimal delivery',
+      },
+      {
+        archive_id: '206',
+        brand_names: ['StructuredCo'],
+        media_kind: 'video',
+        delivery_status: 'active',
+        active_days: 30,
+        active_groups: 5,
+        signal: {
+          tier: 'scaling',
+          badge: 'Scaling',
+          label: 'Scaling',
+          rule_line: 'Requires 3+ active groups and 14+ days span.',
+          caveat_line: 'Excludes private ROAS.',
+        },
+        headline: 'Structured signal card',
+      },
+    ],
+  });
+
+  assert.match(report, /\[201\] GlowLab \| video \| active \| active_days=42d \| Hero scaling creative \[Scaling 42d·4v\]/u);
+  assert.match(report, /\[202\] FreshDrop \| video \| active \| active_days=8d \| Fast rising test \[Rising 8d·3v\]/u);
+  assert.match(report, /\[203\] EuroFit \| image \| active \| active_days=21d \| EU verified reach \[EU 240K 21d\]/u);
+  assert.match(report, /\[204\] SteadyCo \| image \| active \| active_days=65d \| Long runner \[Evergreen 65d\]/u);
+  assert.match(report, /\[205\] TinyTest \| image \| active \| active_days=12d \| Minimal delivery \[Low Delivery\]/u);
+  assert.match(report, /\[206\] StructuredCo \| video \| active \| active_days=30d \| Structured signal card \[Scaling 30d·5v\]/u);
+
+  // Deduplicated footnotes: 5 distinct tiers on page (two scaling cards emit one Scaling note)
+  const noteLines = report.split('\n').filter((line) => line.startsWith('* Signal note:'));
+  assert.equal(noteLines.length, 5);
+  assert.match(report, /\* Signal note: \[Scaling\] = /u);
+  assert.match(report, /\* Signal note: \[Rising\] = /u);
+  assert.match(report, /\* Signal note: \[EU Reach\] = /u);
+  assert.match(report, /\* Signal note: \[Evergreen\] = /u);
+  assert.match(report, /\* Signal note: \[Low Delivery\] = /u);
+
+  // Structured-only page uses structured rule_line & caveat_line verbatim
+  const structuredOnly = formatAdSearchReport({
+    items: [
+      {
+        archive_id: '301',
+        brand_names: ['Alpha'],
+        media_kind: 'video',
+        delivery_status: 'active',
+        active_days: 19,
+        signal: {
+          tier: 'challenger',
+          badge: 'Breakout',
+          label: 'Breakout',
+          rule_line: 'Spots smaller brands achieving 3.0x+ outlier survival.',
+          caveat_line: 'Excludes private ROAS.',
+        },
+        headline: 'Cold hook winner',
+      },
+    ],
+  });
+  assert.match(structuredOnly, /\[Breakout\]/u);
+  assert.match(
+    structuredOnly,
+    /\* Signal note: \[Breakout\] = Spots smaller brands achieving 3\.0x\+ outlier survival\. \(Excludes private ROAS\.\)/u,
+  );
+});
+
+test('formatAdDetailReport renders matched signals and single-line ASCII scene-cut rhythm bar', () => {
+  const detailWithCuts = formatAdDetailReport({
+    archive_id: '555001',
+    brand_name: 'GlowLab',
+    delivery_status: 'active',
+    active_days: 42,
+    duration_ms: 20_000,
+    headline: '3-second morning routine',
+    landing_url: 'https://glowlab.example/quiz',
+    is_scaling_winner: true,
+    active_groups: 4,
+    asset_active_span_days: 42,
+    funnel_intent: 'direct_conversion',
+    scene_cuts_sec: [1.1, 2.4, 4.2, 8.5, 13.0, 16.5],
+  });
+  assert.match(detailWithCuts, /Signals: \[Scaling 42d·4v\] \[Direct Offer\] \[Fast Hook\] \[Medium Pace · 2\.9s\/shot · 6 cuts\]/u);
+  assert.match(
+    detailWithCuts,
+    /Scene-cut rhythm: 0s \[[|-]{24}\] 20\.0s \(Medium Pace, 6 cuts, 3 in 0-5s, avg 2\.9s\/shot\)/u,
+  );
+  assert.match(detailWithCuts, /\* Signal note: \[Scaling\] = /u);
+  assert.match(detailWithCuts, /\* Signal note: \[Fast Hook\] = /u);
+
+  // Structured signals + precomputed cut stats without scene_cuts_sec array (no fabricated bar positions)
+  const detailPrecomputed = formatAdDetailReport({
+    archive_id: '555002',
+    brand_name: 'PaceBrand',
+    delivery_status: 'active',
+    active_days: 15,
+    cut_count: 10,
+    hook_cut_count_5s: 4,
+    avg_shot_duration_sec: 1.8,
+    signals: [
+      {
+        tier: 'hook_cuts',
+        badge: 'Fast Hook',
+        label: 'Fast Hook',
+        fact_line: 'Features 4 physical scene cuts inside the first 5 seconds.',
+        rule_line: 'Opening 5s contains 3+ physical cuts.',
+        caveat_line: 'Counts physical camera changes only.',
+      },
+    ],
+  });
+  assert.match(detailPrecomputed, /Signals: \[Fast Hook\]/u);
+  assert.match(detailPrecomputed, /  - Fast Hook: Features 4 physical scene cuts inside the first 5 seconds\./u);
+  assert.match(detailPrecomputed, /Scene-cut rhythm: Fast-Paced, 10 cuts, 4 in 0-5s, avg 1\.8s\/shot$/mu);
+
+  // Only scene_cuts_sec present (without duration_ms) still renders an honest ASCII rhythm bar
+  const detailCutsOnly = formatAdDetailReport({
+    archive_id: '555003',
+    brand_name: 'CutOnly',
+    delivery_status: 'active',
+    active_days: 10,
+    scene_cuts_sec: [1.0, 2.5, 4.5, 9.0, 14.5],
+  });
+  assert.match(detailCutsOnly, /Signals: \[Fast Hook\]/u);
+  assert.match(
+    detailCutsOnly,
+    /Scene-cut rhythm: 0s \[[|-]{24}\] 14\.5s \(5 cuts, 3 in 0-5s\)/u,
   );
 });
 

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 
 import { runAccountCommand } from './account-commands.js';
 import { runAdsCommand } from './ads-commands.js';
+import { runBoardsCommand } from './boards-commands.js';
 import {
   formatAuthRefreshReport,
   refreshRemoteAuth,
@@ -108,6 +109,7 @@ Use postplus <command> --help, -h, or postplus help <command> [subcommand].
 
 Usage:
   postplus ads search|similar|show|taxonomy|stats ... [--json] [--output <result.json>]
+  postplus boards list|create|show|add|remove ... [--json] [--output <result.json>]
   postplus brand preview|list|show|save ... [--json] [--output <result.json>]
   postplus media schema [--endpoint <endpoint-key>] [--json]
   postplus media generate-image|generate-video <endpoint-key> --<intent/default flags> [--wait] [--json] [--output <result.json>]
@@ -585,6 +587,9 @@ async function main(): Promise<void> {
     case 'ads':
       process.exitCode = await runAdsCommand(rest);
       return;
+    case 'boards':
+      process.exitCode = await runBoardsCommand(rest);
+      return;
     case 'brand':
       process.exitCode = await runBrandCommand(rest);
       return;
@@ -913,6 +918,7 @@ function helpCommandForArgs(args: string[]): string {
   const parts = ['postplus', command];
   const children: Record<string, string[]> = {
     ads: ['search', 'similar', 'show', 'taxonomy', 'stats'],
+    boards: ['list', 'create', 'show', 'add', 'remove'],
     brand: ['preview', 'list', 'show', 'save'],
     account: [],
     media: [

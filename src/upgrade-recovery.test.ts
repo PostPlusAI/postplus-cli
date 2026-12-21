@@ -91,6 +91,21 @@ function buildMockFetchCode(scenario: string, statePath: string): string {
           headers: { 'content-type': 'application/json' },
         });
       }
+      if (url.endsWith('/api/ad-library/boards')) {
+        return new Response(
+          JSON.stringify({
+            schema_version: 1,
+            view: 'overview',
+            boards: [],
+            saved_archive_ids: [],
+            total_saved_count: 0,
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      }
       if (url.endsWith('/api/postplus-cli/library')) {
         return new Response(JSON.stringify({ brands: [] }), {
           status: 200,
@@ -130,7 +145,7 @@ async function writeUpdateMock(
   );
 }
 
-for (const scenario of ['account', 'runs', 'workspace', 'ads', 'brand'] as const) {
+for (const scenario of ['account', 'runs', 'workspace', 'ads', 'boards', 'brand'] as const) {
   test(`real CLI 426 update-and-replay succeeds for surviving command: ${scenario}`, async (t) => {
     const root = await mkdtemp(path.join(tmpdir(), `postplus-upgrade-${scenario}-`));
     t.after(() => rm(root, { recursive: true, force: true }));
@@ -152,6 +167,7 @@ for (const scenario of ['account', 'runs', 'workspace', 'ads', 'brand'] as const
         runs: ['runs', 'list', '--json'],
         workspace: ['workspace', 'use', 'account_2', '--json'],
         ads: ['ads', 'search', '--query', 'skincare', '--json'],
+        boards: ['boards', 'list', '--json'],
         brand: ['brand', 'list', '--json'],
       };
 

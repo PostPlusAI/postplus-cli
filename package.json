@@ -16,6 +16,7 @@
     "build/auth.js",
     "build/authed-cloud-request.js",
     "build/authed-cloud-request.d.ts",
+    "build/boards-commands.js",
     "build/brand-commands.js",
     "build/client-compatibility.js",
     "build/client-compatibility.d.ts",

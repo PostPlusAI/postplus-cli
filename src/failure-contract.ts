@@ -125,7 +125,7 @@ export function toFailureFact(
   const invalidArguments =
     !string(source.code) &&
     isLocalCliError &&
-    /^(?:Unknown (?:option|command|media (?:endpoint|estimate endpoint|verb)|[a-z-]+ target)|Missing (?:value for|required option)|Unexpected positional argument|Duplicate (?:option|archive ID|winner-lift option) for |--[a-z][a-z0-9-]*(?: and --[a-z][a-z0-9-]*)* (?:must|requires?|accepts at most|cannot be combined)|(?:postplus )?(?:ads|brand|account|auth|quote|runs|skills|media)[^\n]* (?:requires|must)|(?:image|video)-[a-z0-9-]+ [a-z0-9_]+ (?:must|requires|exceeds|is ))/u.test(
+    /^(?:Unknown (?:option|command|media (?:endpoint|estimate endpoint|verb)|[a-z-]+ target)|Missing (?:value for|required option)|Unexpected positional argument|Duplicate (?:option|archive ID|winner-lift option) for |--[a-z][a-z0-9-]*(?: and --[a-z][a-z0-9-]*)* (?:must|requires?|accepts at most|cannot be combined)|(?:postplus )?(?:ads|boards|brand|account|auth|quote|runs|skills|media)[^\n]* (?:requires|must)|(?:image|video)-[a-z0-9-]+ [a-z0-9_]+ (?:must|requires|exceeds|is ))/u.test(
       originalMessage ?? "",
     );
   const code =
